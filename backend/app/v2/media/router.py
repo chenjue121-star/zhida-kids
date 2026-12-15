@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.v2.core.database import get_db
 from app.v2.core.errors import fail
+from app.v2.identity.access import lock_active_user
 from app.v2.identity.tokens import current_user
 from app.v2.families.access import family_access
 from app.v2.media.models import MediaAsset
@@ -33,9 +34,10 @@ async def upload(fid: int, bid: int, iid: int, request: Request, user=Depends(cu
                  db: Session = Depends(get_db)):
     # Authenticate before accepting bytes, then release this read transaction.
     family_access(db, fid, user, EDITORS, lock=True)
-    require_current_consent(db, user, request.app.state.settings)
+    require_current_consent(db, user, request.app.state.settings, guardian=True)
     service.get_batch(db, fid, bid, user)
     service.require_item(service.get_item(db, bid, iid))
+    user_id = user.id
     db.rollback()
     max_bytes = request.app.state.settings.upload_max_bytes
     raw = bytearray()
@@ -44,10 +46,11 @@ async def upload(fid: int, bid: int, iid: int, request: Request, user=Depends(cu
         if len(raw) > max_bytes:
             fail(413, 'IMAGE_TOO_LARGE', '照片过大，请选择较小图片')
     content, sha256, width, height = normalize_image(bytes(raw), request.headers.get('content-type', ''), max_bytes)
-    # Decode/stream outside SQL locks; serialize the short publication and
-    # reference transaction with family membership/GC changes.
+    # Streaming released the actor lock. Recheck the worker's permissions
+    # before publishing any bytes or reserving the first recognition attempt.
+    user = lock_active_user(db, user_id)
     family_access(db, fid, user, EDITORS, lock=True)
-    require_current_consent(db, user, request.app.state.settings)
+    require_current_consent(db, user, request.app.state.settings, guardian=True)
     batch = service.get_batch(db, fid, bid, user, lock=True)
     item = service.get_item(db, bid, iid, lock=True)
     service.require_item(item)

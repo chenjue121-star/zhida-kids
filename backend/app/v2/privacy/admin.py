@@ -6,6 +6,7 @@ The operator follows the manifest and runbook before attesting completion.
 from uuid import uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
 
 from app.v2.children.models import Child
 from app.v2.core.clock import utcnow
@@ -83,12 +84,22 @@ def inspect_request(db, request_id):
 
 
 def close_account_access(db, subject, now):
-    active = list(db.scalars(select(Membership).where(Membership.user_id == subject.id,
-                                                      Membership.status == 'active').order_by(Membership.family_id)))
+    # Discovery may have opened an old REPEATABLE READ snapshot. Lock both
+    # sides of the join for a current read, including families just joined.
+    # MySQL can visit Membership first. Do not wait with it locked while
+    # another transaction holds Family and is about to update Membership.
+    active = (select(Family, Membership).join(Membership)
+              .where(Membership.user_id == subject.id, Membership.status == 'active')
+              .order_by(Family.id).with_for_update(nowait=True)
+              .execution_options(populate_existing=True))
+    try:
+        pairs = db.execute(active).all()
+    except OperationalError as exc:
+        if exc.orig.args and exc.orig.args[0] == 3572:  # MySQL ER_LOCK_NOWAIT
+            fail(409, 'VERSION_CONFLICT', '家庭资料正在更新，请稍后重试注销')
+        raise
     families = []
-    for member in active:
-        family = db.scalar(select(Family).where(Family.id == member.family_id).with_for_update()
-                           .execution_options(populate_existing=True))
+    for family, member in pairs:
         members = list(db.scalars(select(Membership).where(Membership.family_id == family.id,
                                                            Membership.status == 'active').with_for_update()
                                  .execution_options(populate_existing=True)))

@@ -8,7 +8,7 @@ function createPrivacy(api, session) {
     accept: (version, guardian) => api.request('/privacy/consents', {
       method: 'POST', data: { version, accepted: true, guardian: !!guardian }
     }),
-    revoke: () => api.request('/privacy/consents/revoke', { method: 'POST' }),
+    revoke: () => api.request('/privacy/consents/revoke', { method: 'POST', identityOnly: true }),
     async requests() {
       const result = await api.request('/privacy/requests');
       return Array.isArray(result) ? result : result.items || [];

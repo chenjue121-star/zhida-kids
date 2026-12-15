@@ -16,6 +16,24 @@ function createMedia(platform,api,session,context){
    }
    return photos;
   },
+  discardLocal(f,photo){
+   const filePath=photo.local_path;
+   if(!photo.local_saved || !filePath || !(session.read(f,'media-files')||[]).includes(filePath))return;
+   const inUse=session.names(f,'intake-local:').some(batch=>
+    (session.read(f,'intake-local:'+batch)||[]).some(p=>p.local_path===filePath));
+   if(inUse || !platform.removeSavedFile)return;
+   const login=session.loginGeneration();
+   // Until deletion succeeds keep the path for cleanup on logout or loss of access.
+   const success=()=>{
+    if(login!==session.loginGeneration())return;
+    const paths=session.read(f,'media-files')||[];
+    const remaining=paths.filter(path=>path!==filePath);
+    if(remaining.length)session.write(f,'media-files',remaining);
+    else session.remove(f,'media-files');
+   };
+   try{platform.removeSavedFile({filePath,success,fail(){}});}
+   catch(_){/* Keep the cleanup record on synchronous platform errors too. */}
+  },
   async upload(f,b,itemId,path){
    const current=guard(f,true);assertCurrent(current);
    const fs=platform.getFileSystemManager();const data=await new Promise((resolve,reject)=>fs.readFile({filePath:path,success:r=>resolve(r.data),fail:reject}));assertCurrent(current);

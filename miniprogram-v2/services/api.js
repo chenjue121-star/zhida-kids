@@ -12,13 +12,14 @@ function createApi(wx, session, context) {
       if (!['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'CONNECT'].includes(method)) {
         return Promise.reject(apiError('UNSUPPORTED_METHOD', '不支持的请求方法'));
       }
-      const generation = session.generation();
+      const getGeneration = options.identityOnly ? session.loginGeneration : session.generation;
+      const generation = getGeneration();
       const ticket = context.capture();
       const familyPath = path.split('?')[0].match(/^\/families\/([^/]+)(\/.*)?$/);
       const familyId = familyPath && decodeURIComponent(familyPath[1]);
       const accessEpoch = familyId ? session.capability(familyId).epoch : null;
       if (options.editScope && (!familyId || !session.canEdit(familyId))) return Promise.reject(Object.assign(apiError('EDIT_ACCESS_REVOKED','当前仅可查看衣橱，待确认草稿暂不可访问。',403),{familyId}));
-      const current = () => generation === session.generation() && (options.identityOnly || context.isCurrent(ticket)) &&
+      const current = () => generation === getGeneration() && (options.identityOnly || context.isCurrent(ticket)) &&
         (!options.editScope || session.capability(familyId).epoch === accessEpoch);
       return new Promise((resolve, reject) => {
         const header = { 'Content-Type': 'application/json', ...options.headers };

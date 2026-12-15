@@ -17,6 +17,7 @@ Page(definePage({
   onShow(){
     this._visible=true;
     const session=getRuntime().session;
+    if(this._withdrawal && this.resumeWithdrawal())return;
     const owner=(session.user() && session.user().id || 'public')+':'+(session.read('_','family') || '_');
     if(this._owner && this._owner!==owner){
       this._requestAttempt=null;this._requestOperation=null;this._reasons={};
@@ -68,9 +69,34 @@ Page(definePage({
   },
   login(){navigate('login');},
   back(){if(this.data.busy)return;if(this.data.consentRequired)this.refuse();else if(typeof getCurrentPages==='function' && getCurrentPages().length>1)wx.navigateBack({delta:1});else if(getRuntime().session.token())wx.reLaunch({url:'/pages/my/my'});else wx.navigateBack({delta:1});},
+  resumeWithdrawal(){
+    const login=getRuntime().session.loginGeneration();
+    if(this._withdrawal.pending && this._withdrawal.login===login){
+      this.setData({busy:true});
+      return true;
+    }
+    const signedOut=this._withdrawal.signedOut===login;
+    this._withdrawal=null;
+    if(signedOut)wx.reLaunch({url:'/pages/onboarding/onboarding'});
+    else this.setData({busy:false});
+    return signedOut;
+  },
   async revoke(){if(this.data.busy || !getRuntime().session.token())return;
     if(!await confirmation('撤回资料处理同意','撤回后将退出登录并清除本机账号缓存，家庭服务暂停。云端资料不会自动删除，可在本页另行提交删除申请。'))return;
-    this.setData({errorArea:''});return this.run(async valid=>{const rt=getRuntime();await rt.privacy.revoke();if(!valid())return;rt.session.logout();wx.reLaunch({url:'/pages/onboarding/onboarding'});},true);
+    if(this.data.busy)return;
+    const {session,privacy}=getRuntime();
+    const withdrawal={login:session.loginGeneration(),pending:true};
+    this._withdrawal=withdrawal;
+    this.setData({errorArea:''});
+    await this.run(async()=>{
+      await privacy.revoke();
+      // A hidden page must still purge the original login. Only navigation waits.
+      if(session.loginGeneration()!==withdrawal.login)return;
+      session.logout();
+      withdrawal.signedOut=session.loginGeneration();
+    },true);
+    withdrawal.pending=false;
+    if(this._visible!==false && this._withdrawal===withdrawal)this.resumeWithdrawal();
   },
   requestKind(e){if(this.data.busy || this.data.requestFrozen)return;const kind=e.currentTarget.dataset.kind;
     if(!labels[kind])return;

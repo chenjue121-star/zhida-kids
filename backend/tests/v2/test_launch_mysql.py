@@ -211,3 +211,85 @@ def test_mysql_heartbeat_is_visible_immediately_before_second_boundary(mysql_ses
             beat = db.get(WorkerHeartbeat, worker.worker_id)
             if beat:
                 db.delete(beat)
+
+
+@pytest.mark.parametrize('operation', ['create', 'join', 'last_admin'])
+def test_mysql_closure_uses_memberships_committed_after_request_snapshot(mysql_sessions, operation):
+    """The operator may discover the request while a family write holds the user lock."""
+    from app.v2.families.models import Membership
+    from app.v2.families.service import accept_invitation, create_invitation
+    from app.v2.privacy.admin import manage_request
+    from app.v2.privacy.models import PrivacyRequest
+
+    shared_id, (owner_id,) = setup_family(mysql_sessions, ('admin',))
+    with mysql_sessions.begin() as db:
+        uid = get_or_create_user(db, {'openid': uuid4().hex}).id
+        token = create_invitation(db, db.get(Family, shared_id), db.get(User, owner_id), 'editor', NOW)['token']
+        request = PrivacyRequest(user_id=uid, kind='account_deletion', status='approved',
+                                 client_id=uuid4().hex, request_hash='0' * 64)
+        db.add(request)
+        db.flush()
+        rid = request.id
+
+    with mysql_sessions() as closing, mysql_sessions() as writer:
+        closing.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+        actor = lock_active_user(writer, uid)
+        if operation == 'join':
+            accept_invitation(writer, token, actor, NOW)
+            fid = shared_id
+        else:
+            fid = int(create_family(writer, actor, FamilyCreate(name='Concurrent family'), None)['id'])
+            if operation == 'last_admin':
+                writer.add(Membership(family_id=fid, user_id=owner_id, role='editor'))
+                writer.flush()
+        # Establish the same snapshot as manage_request's discovery SELECT, then
+        # release the actor before the operator's locking read. No sleeps needed.
+        assert closing.scalar(select(PrivacyRequest.user_id).where(PrivacyRequest.id == rid)) == uid
+        writer.commit()
+        if operation == 'last_admin':
+            with pytest.raises(DomainError) as rejected:
+                manage_request(closing, rid, 'begin', 'operator', 'verified', now=NOW)
+            assert rejected.value.code == 'LAST_ADMIN'
+            closing.rollback()
+        else:
+            manage_request(closing, rid, 'begin', 'operator', 'verified', now=NOW)
+            closing.commit()
+
+    with mysql_sessions() as db:
+        blocked = operation == 'last_admin'
+        assert db.get(User, uid).closed_at == (None if blocked else NOW)
+        assert db.get(PrivacyRequest, rid).status == ('approved' if blocked else 'processing')
+        assert db.scalar(select(Membership.status).where(
+            Membership.family_id == fid, Membership.user_id == uid)) == ('active' if blocked else 'removed')
+        assert db.scalar(select(Membership.status).where(
+            Membership.family_id == shared_id, Membership.user_id == owner_id)) == 'active'
+
+
+def test_mysql_closure_can_retry_a_busy_family_without_partial_cleanup(mysql_sessions):
+    from app.v2.families.models import Membership
+    from app.v2.privacy.admin import manage_request
+    from app.v2.privacy.models import PrivacyRequest, PrivacyRequestEvent
+
+    fid, (uid,) = setup_family(mysql_sessions, ('admin',))
+    with mysql_sessions.begin() as db:
+        request = PrivacyRequest(user_id=uid, kind='account_deletion', status='approved',
+                                 client_id=uuid4().hex, request_hash='0' * 64)
+        db.add(request)
+        db.flush()
+        rid = request.id
+
+    with mysql_sessions.begin() as busy:
+        busy.scalar(select(Family).where(Family.id == fid).with_for_update())
+        with pytest.raises(DomainError) as rejected, mysql_sessions.begin() as closing:
+            manage_request(closing, rid, 'begin', 'operator', 'verified', now=NOW)
+        assert rejected.value.code == 'VERSION_CONFLICT'
+        assert busy.get(User, uid).closed_at is None
+        assert busy.get(PrivacyRequest, rid).status == 'approved'
+        assert busy.scalar(select(PrivacyRequestEvent).where(PrivacyRequestEvent.request_id == rid)) is None
+
+    with mysql_sessions.begin() as db:
+        manage_request(db, rid, 'begin', 'operator', 'verified', now=NOW)
+    with mysql_sessions() as db:
+        assert db.get(User, uid).closed_at == NOW
+        assert db.scalar(select(Membership.status).where(Membership.family_id == fid)) == 'removed'
+        assert db.scalars(select(PrivacyRequestEvent).where(PrivacyRequestEvent.request_id == rid)).one().action == 'begin'

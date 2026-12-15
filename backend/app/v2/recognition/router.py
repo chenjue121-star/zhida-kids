@@ -4,6 +4,7 @@ from app.v2.core.database import get_db
 from app.v2.core.errors import fail
 from app.v2.identity.tokens import current_user
 from app.v2.families.access import family_access
+from app.v2.operations.authorization import require_current_consent
 from app.v2.recognition import service
 from app.v2.recognition.schemas import BatchCreate, ItemCreate, ItemPatch, CandidateCreate, CandidatePatch, Confirmation
 from app.v2.recognition.operations import lookup, unknown
@@ -47,6 +48,7 @@ def discard(fid: int, bid: int, iid: int, body: ItemPatch, user=Depends(current_
 @router.post('/families/{fid}/intake/batches/{bid}/items/{iid}/recognition', status_code=202)
 def retry(fid: int, bid: int, iid: int, request: Request, user=Depends(current_user), db: Session = Depends(get_db)):
     family_access(db, fid, user, EDITORS, lock=True)
+    require_current_consent(db, user, request.app.state.settings, guardian=True)
     batch = service.get_batch(db, fid, bid, user, lock=True)
     return service.enqueue(db, batch, service.get_item(db, bid, iid, lock=True), retry=True,
         max_attempts=request.app.state.settings.recognition_max_attempts, now=request.app.state.clock())

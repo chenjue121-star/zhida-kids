@@ -202,3 +202,116 @@ test('privacy history and invitations interpret server UTC consistently',()=>{
   assert.equal(localTime(timestamp),localTime(timestamp+'Z'));
   assert.equal(localTime(timestamp),localTime('2026-10-30T00:40:03.002+08:00'));
 });
+
+test('a successful withdrawal while hidden purges the login and scoped data before the page resumes',async()=>{
+  const {p,rt,platform,routes}=page('privacy');
+  const removed=[];
+  platform.removeSavedFile=({filePath})=>removed.push(filePath);
+  rt.session.write('f','children',[{id:'child'}]);
+  rt.session.write('f','media-files',['/saved/photo']);
+  rt.session.firstChildDraft({nickname:'draft'});
+  rt.session.pending('invite');
+  let request;
+  platform.request=options=>request=options;
+  const withdrawing=p.revoke();
+  await tick();
+  assert.match(request.url,/\/privacy\/consents\/revoke$/);
+  p.onHide();
+  assert.equal(rt.session.token(),'synthetic');
+  request.success({statusCode:200,data:{accepted:false}});
+  await withdrawing;
+  assert.equal(rt.session.token(),undefined);
+  assert.equal(rt.session.pending(),undefined);
+  assert.deepEqual(removed,['/saved/photo']);
+  assert.ok(!platform.getStorageInfoSync().keys.some(k=>k.startsWith('v2:u:')));
+  assert.deepEqual(routes,[]);
+  await p.onShow();
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('a returning page completes its withdrawal despite a family change or concurrent consent restriction',async()=>{
+  const {p,rt,platform,routes}=page('privacy');
+  let request;
+  platform.request=options=>request=options;
+  const withdrawing=p.revoke();
+  await tick();
+  const original=request;
+  p.onHide();
+  rt.context.select({familyId:'other'});
+  rt.session.restrictPrivacy();
+  p.onShow();
+  original.success({statusCode:200,data:{accepted:false}});
+  await withdrawing;
+  assert.equal(rt.session.token(),undefined);
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+for(const id of ['u','new-user']){
+  test('a late withdrawal cannot clear a replacement login for '+id,async()=>{
+    const {p,rt,routes}=page('privacy');
+    let finish;
+    rt.privacy.revoke=()=>new Promise(resolve=>finish=resolve);
+    const withdrawing=p.revoke();
+    await tick();
+    p.onHide();
+    rt.session.set({token:'replacement',user:{id}});
+    rt.session.write('f','children',[{id:'new-child'}]);
+    finish({accepted:false});await withdrawing;
+    assert.equal(rt.session.token(),'replacement');
+    assert.deepEqual(rt.session.read('f','children'),[{id:'new-child'}]);
+    assert.deepEqual(routes,[]);
+  });
+}
+
+test('a failed withdrawal in the background keeps account data and permits a retry',async()=>{
+  const {p,rt,routes}=page('privacy');
+  rt.privacy.policy=async()=>({ready:true});
+  rt.privacy.requests=async()=>[];
+  rt.session.firstChildDraft({nickname:'draft'});
+  let fail;
+  rt.privacy.revoke=()=>new Promise((_,reject)=>fail=reject);
+  const withdrawing=p.revoke();
+  await tick();p.onHide();
+  fail(new Error('network'));await withdrawing;
+  await p.onShow();
+  assert.equal(p.data.busy,false);
+  assert.equal(rt.session.token(),'synthetic');
+  assert.equal(rt.session.firstChildDraft().nickname,'draft');
+  rt.privacy.revoke=async()=>({accepted:false});
+  await p.revoke();
+  assert.equal(rt.session.token(),undefined);
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('resuming pending withdrawal blocks duplicate submissions until the response arrives',async()=>{
+  const {p,rt,routes}=page('privacy');
+  let finish,calls=0;
+  rt.privacy.revoke=()=>{calls++;return new Promise(resolve=>finish=resolve);};
+  const withdrawing=p.revoke();
+  await tick();
+  p.onHide();
+  p.onShow();
+  assert.equal(p.data.busy,true);
+  await p.revoke();
+  assert.equal(calls,1);
+  finish({accepted:false});
+  await withdrawing;
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('one platform file cleanup error cannot prevent withdrawal from clearing the login and other data',async()=>{
+  const {p,rt,platform,routes}=page('privacy');
+  const attempts=[];
+  platform.removeSavedFile=({filePath})=>{
+    attempts.push(filePath);
+    if(filePath==='/saved/first')throw new Error('not available');
+  };
+  rt.session.write('f','media-files',['/saved/first','/saved/second']);
+  rt.session.write('f','children',[{id:'child'}]);
+  rt.privacy.revoke=async()=>({accepted:false});
+  await p.revoke();
+  assert.equal(rt.session.token(),undefined);
+  assert.ok(!platform.getStorageInfoSync().keys.some(k=>k.startsWith('v2:u:')));
+  assert.deepEqual(attempts,['/saved/first','/saved/second']);
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});

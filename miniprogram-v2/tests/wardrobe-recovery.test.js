@@ -215,3 +215,79 @@ test('reconciling an acknowledged upload never resends an already stored or disc
   ],candidates:[]});
   assert.equal(p.local()[0].asset_id,'asset');assert.ok(!p.local().some(x=>!x.asset_id && !x.discarded));
 });
+
+const discardEvent=client=>({currentTarget:{dataset:{client}}});
+
+test('discarding an unsent photo removes its saved copy and preserves other photos and families',async()=>{
+  const {p,rt}=harness('intake');
+  p.batchId='batch';p.update(batch());
+  const removed=[];
+  wx.chooseMedia=o=>o.success({tempFiles:[{tempFilePath:'/temp/photo'}]});
+  wx.saveFile=o=>o.success({savedFilePath:'/saved/photo'});
+  wx.removeSavedFile=o=>{removed.push(o.filePath);o.success();};
+  rt.session.write('other','media-files',['/saved/other']);
+  rt.session.write('f','media-files',['/saved/keep']);
+  rt.intake.item=async()=>{throw new Error('not connected');};
+  rt.intake.get=async()=>batch();
+  await p.album();
+  await new Promise(resolve=>setImmediate(resolve));
+  const [photo]=p.local();
+  assert.equal(photo.status,'uploadFailed');
+  assert.equal(photo.local_saved,true);
+  await p.discardLocal(discardEvent(photo.client_id));
+  assert.deepEqual(p.local(),[]);
+  assert.equal(p.data.photoCount,0);
+  assert.deepEqual(removed,['/saved/photo']);
+  assert.deepEqual(rt.session.read('f','media-files'),['/saved/keep']);
+  assert.deepEqual(rt.session.read('other','media-files'),['/saved/other']);
+});
+
+test('failed deletion keeps the saved path for cleanup on logout but never resumes upload',async()=>{
+  const {p,rt}=harness('intake');
+  p.batchId='batch';p.update(batch());
+  const removed=[];
+  wx.removeSavedFile=o=>{removed.push(o.filePath);o.fail({errMsg:'busy'});};
+  rt.session.write('f','media-files',['/saved/photo']);
+  p.store([{client_id:'c',local_path:'/saved/photo',local_saved:true,status:'uploadFailed'}]);
+  await p.discardLocal(discardEvent('c'));
+  assert.deepEqual(p.local(),[]);
+  assert.deepEqual(removed,['/saved/photo']);
+  assert.deepEqual(rt.session.read('f','media-files'),['/saved/photo']);
+  rt.session.logout();
+  assert.deepEqual(removed,['/saved/photo','/saved/photo']);
+});
+
+test('late file deletion confirmation never edits another account’s saved paths',async()=>{
+  const {p,rt}=harness('intake');
+  p.batchId='batch';p.update(batch());
+  let done;
+  wx.removeSavedFile=o=>{if(o.success)done=o.success;};
+  rt.session.write('f','media-files',['/saved/photo']);
+  p.store([{client_id:'c',local_path:'/saved/photo',local_saved:true,status:'uploadFailed'}]);
+  const discarded=p.discardLocal(discardEvent('c'));
+  await new Promise(resolve=>setImmediate(resolve));
+  rt.session.set({token:'new',user:{id:'other'}});
+  rt.session.write('f','media-files',['/saved/photo']);
+  done();await discarded;
+  assert.deepEqual(rt.session.read('f','media-files'),['/saved/photo']);
+});
+
+test('cancellation, temporary files and saved files still used by another batch never trigger deletion',async()=>{
+  const {p,rt}=harness('intake');
+  p.batchId='batch';p.update(batch());
+  const removed=[];
+  wx.removeSavedFile=o=>removed.push(o.filePath);
+  const saved={client_id:'c',local_path:'/saved/photo',local_saved:true,status:'uploadFailed'};
+  rt.session.write('f','media-files',['/saved/photo']);
+  p.store([saved,{client_id:'temp',local_path:'/temp/photo',local_saved:false,status:'uploadFailed'}]);
+  wx.showModal=o=>o.success({confirm:false});
+  await p.discardLocal(discardEvent('c'));
+  assert.equal(p.local().length,2);
+  wx.showModal=o=>o.success({confirm:true});
+  rt.session.write('f','intake-local:other',[{...saved,client_id:'other'}]);
+  await p.discardLocal(discardEvent('c'));
+  await p.discardLocal(discardEvent('temp'));
+  assert.deepEqual(p.local(),[]);
+  assert.deepEqual(removed,[]);
+  assert.deepEqual(rt.session.read('f','media-files'),['/saved/photo']);
+});

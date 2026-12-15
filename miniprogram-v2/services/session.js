@@ -25,6 +25,9 @@ function createSession(storage, context) {
   const saved = entry.get(AUTH);
   let identity = saved && saved.token && saved.user && typeof saved.user.id === 'string' ? saved : null;
   let generation = 0;
+  // A privacy restriction invalidates family access, but not the login that
+  // owns a pending consent withdrawal or file cleanup.
+  let loginGeneration = 0;
   const capabilities = new Map();
   function anonymousDraft() {
     const draft = entry.get(FIRST_CHILD_DRAFT);
@@ -38,8 +41,12 @@ function createSession(storage, context) {
     if (!k.endsWith(':media-files') && !k.endsWith(':media-tempfiles')) return;
     const paths = storage.getStorageSync(k) || [];
     for (const filePath of paths) {
-      if(k.endsWith(':media-files') && storage.removeSavedFile)storage.removeSavedFile({filePath,fail(){}});
-      if(k.endsWith(':media-tempfiles') && storage.getFileSystemManager)storage.getFileSystemManager().unlink({filePath,fail(){}});
+      try {
+        if(k.endsWith(':media-files') && storage.removeSavedFile)storage.removeSavedFile({filePath,fail(){}});
+        if(k.endsWith(':media-tempfiles') && storage.getFileSystemManager)storage.getFileSystemManager().unlink({filePath,fail(){}});
+      } catch (_) {
+        // Continue clearing the other files and credentials even if a platform API throws.
+      }
     }
   }
   function purge(id) {
@@ -55,6 +62,7 @@ function createSession(storage, context) {
     token: () => identity ? identity.token : undefined,
     user: () => identity ? identity.user : null,
     generation: () => generation,
+    loginGeneration: () => loginGeneration,
     updateUser(user) {
       if (!identity || !user || user.id !== identity.user.id) throw new Error('账号已变化，请重新读取资料');
       identity = { ...identity, user: { ...identity.user, ...user } };
@@ -76,10 +84,10 @@ function createSession(storage, context) {
       identity = { token: value.token, user: value.user, expires_at: value.expires_at };
       if (draft) storage.setStorageSync(key('_', 'first-child-draft'), draft);
       entry.delete(FIRST_CHILD_DRAFT);
-      entry.set(AUTH, identity); generation += 1; capabilities.clear(); context.clear();
+      entry.set(AUTH, identity); loginGeneration = ++generation; capabilities.clear(); context.clear();
     },
     logout({ preserveInvitation = false } = {}) {
-      purge(identity && identity.user.id); identity = null; generation += 1;
+      purge(identity && identity.user.id); identity = null; loginGeneration = ++generation;
       if (!preserveInvitation) entry.delete(PENDING);
       entry.delete(AUTH); entry.delete(FIRST_CHILD_DRAFT); capabilities.clear(); context.clear();
     },

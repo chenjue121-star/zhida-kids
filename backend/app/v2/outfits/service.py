@@ -1,7 +1,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, inspect, select, update
 
 from app.v2.children.models import ChildMeasurement
 from app.v2.children.service import get_child, child_json, measurement_json
@@ -9,7 +9,8 @@ from app.v2.core.clock import local_today
 from app.v2.core.errors import fail
 from app.v2.families.access import family_access, check_version
 from app.v2.families.models import Membership
-from app.v2.identity.models import User
+from app.v2.identity.access import lock_active_user
+from app.v2.operations.authorization import require_current_consent
 from app.v2.outfits import rules, reservations, signature
 from app.v2.outfits.models import OutfitPlan, PlanRevision, Recommendation, RecommendationRequest, Reservation
 from app.v2.preferences import service as preferences
@@ -85,8 +86,13 @@ def resolve_subject(db, family, member, child, body, lock):
     return subject, preferences.settings_json(settings), preferences.profile_json(profile)['effective_weights']
 
 
-def capture(db, fid, user, body, weather, lock=False, write=True):
-    family, member = family_access(db, fid, user, EDITORS if write else None, lock=lock)
+def capture(db, request, fid, user, body, weather, lock=False, write=True):
+    # Weather and model I/O release the original transaction. Reacquire User,
+    # Family and Consent before reading any child data or publishing a result.
+    # Inspect the identity without refreshing an expired user via a snapshot read.
+    user = lock_active_user(db, inspect(user).identity[0])
+    family, member = family_access(db, fid, user, EDITORS if write else None, lock=True)
+    require_current_consent(db, user, request.app.state.settings)
     binding = getattr(weather, 'binding', None)
     if binding and (binding['timezone'] != family.timezone or
                    (binding['uses_default_city'] and binding['default_city'] != family.city)):
@@ -134,7 +140,7 @@ def cached_recommendation(db, context, user):
 
 def context(db, request, fid, user, body):
     weather = weather_for(db, request, fid, user, body, write=False)
-    state = capture(db, fid, user, body, weather, write=False)
+    state = capture(db, request, fid, user, body, weather, write=False)
     suggestion = cached_recommendation(db, state, user)
     family, member, child = state['family'], state['member'], state['child']
     plans = selected_plans(db, fid, child.id, body.target_date)
@@ -268,12 +274,12 @@ def recommend(db, request, fid, user, body):
             fail(409, 'RECOMMENDATION_PENDING', '原推荐结果待确认，请保留当前内容')
         response, original_version = deepcopy(previous.response), previous.input_version
         weather = weather_for(db, request, fid, user, body)
-        current = capture(db, fid, user, body, weather, lock=True)
+        current = capture(db, request, fid, user, body, weather, lock=True)
         if current['input_version'] != original_version:
             fail(409, 'INPUT_CHANGED', '原建议依据已变化，请保留草稿并重新获取建议')
         return response
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     # Weather I/O released the family lock; another identical request may have won.
     winner = request_record(db, fid, user, body)
     if winner is not None:
@@ -329,7 +335,7 @@ def recommend(db, request, fid, user, body):
         baseline['warnings'].append(provider_warning)
     if reason:
         baseline['reason'] = reason
-    fresh = capture(db, fid, user, body, weather, lock=True)
+    fresh = capture(db, request, fid, user, body, weather, lock=True)
     if fresh['input_version'] != original_version:
         fail(409, 'INPUT_CHANGED', '衣物、偏好或家庭安排已变化，请保留草稿并重新获取建议')
     response = {**baseline, 'request_id': body.request_id, 'input_version': original_version,
@@ -394,7 +400,7 @@ def review_state(state, body, user, settings):
 
 def review(db, request, fid, user, body):
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     return review_state(state, body, user, request.app.state.settings)[0]
 
 
@@ -425,7 +431,7 @@ def backup_candidate_compatible(state, body, main, backup, candidate):
 
 def candidates(db, request, fid, user, body):
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     if body.usage == 'main' and body.replace_id in body.locked_ids:
         fail(409, 'LOCKED_ITEM', '请先明确解除固定再替换')
     # Replacement must remain available when the old item became washing or
@@ -476,7 +482,7 @@ def candidates(db, request, fid, user, body):
 
 def backup(db, request, fid, user, body):
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     main, _, _ = selected_items(state, body)
     blocked = set(rule_parameters(state, body)['occupied_ids']) | set(map(str, body.excluded_ids))
     if body.mode == 'full':
@@ -498,7 +504,7 @@ def backup(db, request, fid, user, body):
 
 def sharing(db, request, fid, user, body):
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     main, backup, missing = selected_items(state, body)
     if missing or any(not rules.eligible(i, weather, state['comfort']) for i in main + backup):
         fail(409, 'GARMENT_UNAVAILABLE', '请先核对当前单品的可用、合身和舒适条件')
@@ -576,7 +582,7 @@ def save(db, request, fid, user, body, resolve=False):
             'operation_id': body.operation_id, 'status': 'completed', 'plan': None,
             'error': {'code': 'NOT_EXECUTED', 'message': '已核实原操作未执行，请重新核对后开始新尝试'}})
     weather = weather_for(db, request, fid, user, body)
-    state = capture(db, fid, user, body, weather, lock=True)
+    state = capture(db, request, fid, user, body, weather, lock=True)
     # Another save/resolve may have committed while weather I/O released the lock.
     family = state['family']
     def execute():
@@ -716,7 +722,7 @@ def reuse(db, request, fid, user, pid, body):
         draft_id=body.draft_id, action_id=uuid4().hex)
     weather = weather_for(db, request, fid, user, fresh)
     # Weather transport released checkout and locks; recheck authorization and source.
-    state = capture(db, fid, user, fresh, weather, lock=True)
+    state = capture(db, request, fid, user, fresh, weather, lock=True)
     source, revision = plan_record(db, fid, pid, lock=True)
     check_version(source.version, body.expected_source_version)
     original = deepcopy(revision.snapshot)
@@ -731,7 +737,7 @@ def reuse(db, request, fid, user, pid, body):
             'replaces_garment_id': item.get('replaces_garment_id')}
     fresh = Draft(**{**fresh.model_dump(), 'main_items': [entry(i) for i in original['main_items']],
         'backup': {'mode': original['backup']['mode'], 'items': [entry(i) for i in original['backup']['items']]}})
-    state = capture(db, fid, user, fresh, weather, lock=True)
+    state = capture(db, request, fid, user, fresh, weather, lock=True)
     review = review_state(state, fresh, user, request.app.state.settings)[0]
     family, member, child = state['family'], state['member'], state['child']
     plans = selected_plans(db, fid, child.id, body.target_date)

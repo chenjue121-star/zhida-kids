@@ -14,7 +14,9 @@ def occupancy(db, family_id, target_date, lock=False):
     query = query.where(Reservation.family_id == family_id, Reservation.target_date == target_date)
     query = query.order_by(Reservation.garment_id, OutfitPlan.id, Reservation.usage)
     if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
+        # The previous editor's name is display data. Locking that User here
+        # would invert User -> Family when two members edit the same plan.
+        query = query.with_for_update(of=[Reservation, OutfitPlan, Child]).execution_options(populate_existing=True)
     grouped = {}
     for reservation, plan, child, user in db.execute(query):
         gid = str(reservation.garment_id)

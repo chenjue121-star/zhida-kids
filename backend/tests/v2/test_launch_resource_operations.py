@@ -411,6 +411,135 @@ def test_retry_route_uses_the_same_family_budget(client, family_factory, auth, t
     assert rejected.status_code == 429, rejected.text
 
 
+def set_guardian(client, headers, accepted):
+    response = client.post('/v2/privacy/consents', headers=headers, json={
+        'version': client.app.state.settings.privacy_policy_version, 'accepted': True, 'guardian': accepted})
+    assert response.status_code == 200, response.text
+    assert response.json()['guardian_accepted'] is accepted
+
+
+@pytest.mark.parametrize('phase', ['before_upload', 'during_decode'])
+def test_missing_guardian_stops_upload_without_publishing_or_spending_quota(
+        client, family_factory, auth, tmp_path, monkeypatch, phase):
+    from app.v2.media import router as media_router
+    from app.v2.operations.models import RecognitionReservation
+    from app.v2.privacy.models import PrivacyConsent
+
+    _, headers, path, item = draft_item(client, family_factory, auth, tmp_path)
+    limits(client, privacy_enforce=True, privacy_operator='Test operator',
+           privacy_contact_email='privacy@example.invalid', family_recognition_daily_limit=1)
+    set_guardian(client, headers, phase == 'during_decode')
+    normalize = media_router.normalize_image
+    decoded = []
+
+    def normalize_and_withdraw(*args):
+        decoded.append(True)
+        result = normalize(*args)
+        with client.app.state.session_factory.begin() as db:
+            db.scalar(select(PrivacyConsent)).guardian_accepted = False
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(media_router, 'normalize_image', normalize_and_withdraw)
+        rejected = send(client, headers, path, item['id'])
+    assert rejected.status_code == 403, rejected.text
+    assert rejected.json()['error']['code'] == 'GUARDIAN_CONSENT_REQUIRED'
+    assert bool(decoded) == (phase == 'during_decode')
+    assert list(tmp_path.rglob('*.jpg')) == []
+    with client.app.state.session_factory() as db:
+        saved = db.get(IntakeItem, int(item['id']))
+        assert saved.asset_id is None and saved.generation == 0 and saved.version == item['version']
+        for model in (MediaAsset, MediaAssetSize, RecognitionAttempt, RecognitionReservation, FamilyRecognitionUsage):
+            assert db.scalar(select(model)) is None
+
+    set_guardian(client, headers, True)
+    uploaded = send(client, headers, path, item['id'])
+    assert uploaded.status_code == 200 and uploaded.json()['status'] == 'queued'
+    assert send(client, headers, path, item['id']).json() == uploaded.json()
+    with client.app.state.session_factory() as db:
+        assert db.scalars(select(FamilyRecognitionUsage)).one().recognition_requests == 1
+
+
+def test_editor_retry_requires_renewed_guardian_consent_before_second_reservation(
+        client, family_factory, auth, tmp_path):
+    from app.v2.jobs.worker import RecognitionWorker
+    from app.v2.operations.models import RecognitionReservation
+
+    family, users = family_factory(('admin', 'editor'))
+    root, headers = '/v2/families/' + family['id'], auth(users[1])
+    kid = child(client, root, auth(users[0]))
+    client.app.state.storage = FileStorage(tmp_path)
+    client.app.state.clock = lambda: datetime(2026, 10, 2)
+    limits(client, privacy_enforce=True, privacy_operator='Test operator',
+           privacy_contact_email='privacy@example.invalid', family_recognition_daily_limit=2)
+    set_guardian(client, headers, True)
+    _, item, path = uploaded(client, root, headers, kid)
+    retry = path + '/items/' + item['id'] + '/recognition'
+    w = RecognitionWorker(client.app.state.session_factory, client.app.state.storage, ClothesProvider(),
+                          clock=client.app.state.clock, settings=client.app.state.settings)
+    set_guardian(client, headers, False)
+    assert w.claim() is None
+    failed = client.get(path, headers=headers).json()
+    assert failed['items'][0]['status'] == 'failed'
+    rejected = client.post(retry, headers=headers)
+    assert rejected.status_code == 403, rejected.text
+    assert rejected.json()['error']['code'] == 'GUARDIAN_CONSENT_REQUIRED'
+    assert client.get(path, headers=headers).json() == failed
+    with client.app.state.session_factory() as db:
+        assert db.scalars(select(FamilyRecognitionUsage)).one().recognition_requests == 1
+        assert db.scalars(select(RecognitionAttempt)).one().error['code'] == 'PERMISSION_REVOKED'
+        assert len(db.scalars(select(RecognitionReservation)).all()) == 1
+
+    set_guardian(client, headers, True)
+    queued = client.post(retry, headers=headers)
+    assert queued.status_code == 202 and queued.json()['status'] == 'queued'
+    assert client.post(retry, headers=headers).json() == queued.json()
+    assert w.run_once()
+    assert client.get(path, headers=headers).json()['items'][0]['status'] == 'succeeded'
+    with client.app.state.session_factory() as db:
+        assert db.scalars(select(FamilyRecognitionUsage)).one().recognition_requests == 2
+
+
+def test_retry_failure_preserves_last_daily_slot_and_cannot_exceed_limit(
+        client, family_factory, auth, tmp_path, engine):
+    from app.v2.operations.models import RecognitionReservation
+
+    _, headers, path, item = draft_item(client, family_factory, auth, tmp_path)
+    limits(client, privacy_enforce=True, privacy_operator='Test operator',
+           privacy_contact_email='privacy@example.invalid', family_recognition_daily_limit=2)
+    set_guardian(client, headers, True)
+    w = worker(client, tmp_path)  # Unconfigured provider fails locally.
+    client.app.state.clock = w.clock
+    retry = path + '/items/' + item['id'] + '/recognition'
+    assert send(client, headers, path, item['id']).status_code == 200
+    assert w.run_once()
+
+    def assert_charged(count):
+        with client.app.state.session_factory() as db:
+            assert db.scalars(select(FamilyRecognitionUsage)).one().recognition_requests == count
+            assert len(db.scalars(select(RecognitionReservation)).all()) == count
+            assert db.get(IntakeItem, int(item['id'])).generation == count
+
+    def fail_reservation(connection, cursor, statement, parameters, context, many):
+        if statement.startswith('INSERT INTO recognition_reservations'):
+            raise RuntimeError('forced reservation failure')
+
+    event.listen(engine, 'before_cursor_execute', fail_reservation)
+    try:
+        with pytest.raises(RuntimeError, match='forced reservation failure'):
+            client.post(retry, headers=headers)
+    finally:
+        event.remove(engine, 'before_cursor_execute', fail_reservation)
+    assert_charged(1)
+    assert client.post(retry, headers=headers).status_code == 202
+    assert w.run_once()
+    assert_charged(2)
+    rejected = client.post(retry, headers=headers)
+    assert rejected.status_code == 429, rejected.text
+    assert rejected.json()['error']['code'] == 'FAMILY_RECOGNITION_DAILY_LIMIT'
+    assert_charged(2)
+
+
 def test_database_commit_failure_rolls_back_file_and_ledgers(
         client, family_factory, auth, tmp_path, engine):
     _, headers, path, item = draft_item(client, family_factory, auth, tmp_path)

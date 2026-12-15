@@ -171,3 +171,28 @@ def test_mysql_operation_query_rechecks_removed_membership_after_rr_snapshot(mys
             raise AssertionError('Removed reader saw stale authorized history')
         except DomainError as error:
             assert error.status == 404
+
+
+def test_mysql_review_locks_occupancy_but_not_the_previous_editors_login(mysql_sessions):
+    """A second editor must be able to lock their own account before waiting for Family."""
+    import pytest
+    from sqlalchemy.exc import OperationalError
+    from app.v2.children.models import Child
+
+    fid, users, request, body, initial = setup(mysql_sessions)
+    with mysql_sessions() as writer:
+        plan = service.save(writer, request, fid, writer.get(User, users[0]), initial)['plan']
+        writer.commit()
+
+    with mysql_sessions() as editor:
+        service.review(editor, request, fid, editor.get(User, users[1]), body)
+        with mysql_sessions.begin() as other:
+            assert other.scalar(select(User.id).where(User.id == users[0]).with_for_update(nowait=True)) == users[0]
+        for statement in (
+            select(OutfitPlan.id).where(OutfitPlan.id == int(plan['id'])),
+            select(Reservation.id).where(Reservation.plan_id == int(plan['id'])),
+            select(Child.id).where(Child.id == body.child_id),
+        ):
+            with pytest.raises(OperationalError) as locked, mysql_sessions.begin() as other:
+                other.scalar(statement.with_for_update(nowait=True))
+            assert locked.value.orig.args[0] == 3572  # MySQL ER_LOCK_NOWAIT

@@ -67,7 +67,10 @@ Page(definePage({
   const canRemove=p=>p.client_id===client && !p.item_id && !p.asset_id && p.status==='uploadFailed';
   if(!this.local().some(canRemove) || !await confirmation('放弃本机照片','这张照片尚未上传。放弃后，将从本批待上传列表移除。'))return;
   if(this._visible===false || !getRuntime().session.canEdit(this.familyId))return;
-  this.store(this.local().filter(p=>!canRemove(p)));
+  const photos=this.local(),photo=photos.find(canRemove);
+  if(!photo)return;
+  this.store(photos.filter(p=>!canRemove(p)));
+  getRuntime().media.discardLocal(this.familyId,photo);
   this.update(this.data.batch);
  },
  async discard(e){if(!this.data.writable)return;const id=e.currentTarget.dataset.id;const photo=this.data.photos.find(p=>p.item_id===id)||this.data.manualDrafts.find(p=>p.item_id===id);if(!photo || !await confirmation(photo.source==='manual'?'放弃这次手动补充':'放弃这张照片','对应的未入库候选会停止处理，已经入库的衣物会保留。'))return;return this.run(async valid=>{await getRuntime().intake.discardItem(this.familyId,this.batchId,id,photo.version);if(valid())this.refresh();},true);},
