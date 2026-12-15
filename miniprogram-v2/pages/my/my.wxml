@@ -1,17 +1,45 @@
 <view class="my-page">
-  <view class="my-title">我的</view>
-  <view wx:if="{{loading}}" class="loading">正在读取…</view>
-  <view wx:if="{{error}}" class="notice error">{{error}}<button class="link" bindtap="reload">重试</button></view>
+  <view wx:if="{{loading}}" class="loading">正在读取家庭与账号…</view>
+  <view wx:if="{{error}}" class="notice error">{{error}}<button wx:if="{{!ready}}" bindtap="reload" disabled="{{loading}}">重新读取</button></view>
   <view wx:if="{{ready}}" class="my-content">
-    <view class="my-profile"><view class="my-avatar">我</view><view class="my-profile-copy"><view class="my-name">{{user.nickname || '微信用户'}}</view><view class="my-caption">{{child ? '正在为 ' + child.nickname + ' 搭配' : '欢迎来到智搭'}}</view></view></view>
+    <view class="my-profile">
+      <view class="my-avatar" aria-hidden="true">{{initial || '我'}}</view>
+      <view class="my-profile-copy">
+        <view class="my-name">{{user.nickname || '微信用户'}}</view>
+        <view class="my-caption">{{child ? '正在为 ' + child.nickname + ' 搭配' : '还没有选定宝贝'}}</view>
+      </view>
+      <button wx:if="{{!nameEditing}}" class="link edit-name" bindtap="editName" disabled="{{busy}}">编辑显示名</button>
+    </view>
+    <view wx:if="{{nameEditing}}" class="name-editor">
+      <label class="field"><text class="field-label">家人看到的名字（1–80 个字）</text><input value="{{nickname}}" bindinput="nicknameInput" maxlength="80" disabled="{{busy}}" placeholder="例如妈妈、爸爸、外婆"/></label>
+      <view class="actions"><button class="primary" bindtap="saveName" loading="{{busy}}" disabled="{{busy}}">保存显示名</button><button bindtap="cancelName" disabled="{{busy}}">取消</button></view>
+    </view>
     <view class="my-section-title">宝贝与家庭</view>
     <view class="my-rows">
-      <view class="my-row" bindtap="children" aria-role="button"><view class="my-row-icon icon-child">☺</view><text>宝贝档案</text><text class="row-arrow">›</text></view>
-      <view class="my-row {{!child ? 'disabled' : ''}}" bindtap="preferences" aria-role="button"><view class="my-row-icon icon-style">✿</view><text>穿衣偏好</text><text class="row-arrow">›</text></view>
-      <view class="my-row" bindtap="families" aria-role="button"><view class="my-row-icon icon-family">⌂</view><text>家庭与成员</text><text class="row-arrow">›</text></view>
+      <view wx:if="{{family}}" class="my-row" bindtap="children" aria-role="button">
+        <text>宝贝档案</text><text class="row-note">{{childCount ? childCount + ' 位宝贝' : '查看档案'}}</text><view class="row-arrow"></view>
+      </view>
+      <view wx:if="{{child}}" class="my-row" bindtap="preferences" aria-role="button">
+        <text>穿衣偏好</text><text class="row-note">风格与舒适度</text><view class="row-arrow"></view>
+      </view>
+      <view wx:if="{{family}}" class="my-row" bindtap="currentFamily" aria-role="button">
+        <text>家庭与成员</text><text class="row-note">{{family.name || '我的家庭'}}</text><view class="row-arrow"></view>
+      </view>
+      <view wx:if="{{!family || families.length > 1}}" class="my-row" bindtap="families" aria-role="button">
+        <text>{{family ? '切换家庭' : '家庭与成员'}}</text><text class="row-note">{{families.length ? families.length + ' 个家庭' : '新建家庭'}}</text><view class="row-arrow"></view>
+      </view>
     </view>
-    <view class="my-family-count">{{families.length}} 个可访问家庭</view>
-    <button class="my-logout" bindtap="logout">退出登录</button>
   </view>
-  <view class="bottom-nav"><button bindtap="home"><text class="nav-icon">⌂</text><view>搭配</view></button><button bindtap="wardrobe"><text class="nav-icon">▥</text><view>衣橱</view></button><button bindtap="calendar"><text class="nav-icon">▦</text><view>日历</view></button><button class="active"><text class="nav-icon">♙</text><view>我的</view></button></view>
+  <view class="my-section-title">账号与支持</view>
+  <view class="my-rows">
+    <view class="my-row" bindtap="privacy" aria-role="button"><text>隐私与资料管理</text><view class="row-arrow"></view></view>
+    <view class="my-row" bindtap="help" aria-role="button"><text>帮助与反馈</text><view class="row-arrow"></view></view>
+  </view>
+  <button class="my-logout" bindtap="logout" disabled="{{busy || loading}}">退出登录</button>
+  <view class="main-tabs">
+    <button bindtap="home" aria-label="搭配"><view class="tab-glyph glyph-home" aria-hidden="true"></view><view>搭配</view></button>
+    <button bindtap="wardrobe" aria-label="衣橱"><view class="tab-glyph glyph-wardrobe" aria-hidden="true"></view><view>衣橱</view></button>
+    <button bindtap="calendar" aria-label="日历"><view class="tab-glyph glyph-calendar" aria-hidden="true"></view><view>日历</view></button>
+    <button class="active" aria-current="page" aria-label="我的，当前栏目"><view class="tab-glyph glyph-my" aria-hidden="true"></view><view>我的</view></button>
+  </view>
 </view>

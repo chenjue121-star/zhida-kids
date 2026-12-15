@@ -8,7 +8,7 @@
     <view wx:if="{{profileOpen}}" class="family-profile-form">
       <form bindsubmit="save">
         <label class="field"><text class="field-label">家庭名称</text><input value="{{form.name}}" data-field="name" bindinput="input" maxlength="80" disabled="{{role !== 'admin' || busy}}"/></label>
-        <label class="field"><text class="field-label">所在城市</text><input value="{{form.city}}" data-field="city" bindinput="input" maxlength="120" disabled="{{role !== 'admin' || busy}}"/></label>
+        <label class="field"><text class="field-label">备用城市</text><input value="{{form.city}}" data-field="city" bindinput="input" maxlength="120" disabled="{{role !== 'admin' || busy}}"/></label>
         <label class="field"><text class="field-label">家庭时区</text><input value="{{form.timezone}}" data-field="timezone" bindinput="input" disabled="{{role !== 'admin' || busy}}"/></label>
         <button wx:if="{{role === 'admin'}}" class="primary" form-type="submit" loading="{{busy}}" disabled="{{busy || conflict}}">保存家庭资料</button>
       </form>
@@ -26,11 +26,12 @@
     <view wx:if="{{role === 'admin'}}" class="section">
       <view class="invite-entry" bindtap="showInvite" aria-role="button"><text>邀请家人</text><text>{{inviteOpen ? '⌃' : '›'}}</text></view>
       <view wx:if="{{inviteOpen}}" class="invite-content">
-        <view class="meta invite-help">家人确认加入后，才能查看宝贝档案。</view>
-        <picker range="{{inviteRoles}}" value="{{inviteRole}}" bindchange="inviteRole" disabled="{{busy}}"><view class="picker">{{inviteRoles[inviteRole]}}</view></picker>
-        <view class="actions"><button bindtap="createInvitation" disabled="{{busy || invitation}}" loading="{{busy}}">生成邀请</button></view>
+        <view class="meta invite-help">{{inviteRole === 0 ? '可编辑成员能修改宝贝档案、衣橱和搭配。' : '仅查看成员能浏览家庭资料，不能修改档案、衣橱和搭配。'}}</view>
+        <view wx:if="{{invitationNote}}" class="notice">{{invitationNote}}</view>
+        <picker range="{{inviteRoles}}" value="{{inviteRole}}" bindchange="inviteRole" disabled="{{busy || invitation}}"><view class="picker">{{inviteRoles[inviteRole]}}</view></picker>
+        <view wx:if="{{!invitation}}" class="actions"><button bindtap="createInvitation" disabled="{{busy || conflict}}" loading="{{busy}}">生成邀请</button></view>
         <view wx:if="{{invitation}}">
-          <view class="notice">{{invitationRole}} · 有效期至 {{invitation.expires_at}}</view>
+          <view class="notice">{{invitationRole}} · 有效期至 {{invitation.expiryLabel}}。每份邀请限一人使用。如需更改权限，请撤销后重新生成。</view>
           <view class="actions"><button class="primary" open-type="share" disabled="{{busy}}">分享给家人</button><button class="danger" bindtap="revoke" disabled="{{busy}}">撤销邀请</button></view>
         </view>
       </view>

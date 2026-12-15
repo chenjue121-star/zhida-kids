@@ -2,7 +2,7 @@ const config=require('../config');
 function createMedia(platform,api,session,context){
  const downloadCache=new Map(),inFlight=new Map();
  const call=(name,options)=>new Promise((resolve,reject)=>platform[name]({...options,success:resolve,fail:reject}));
- function guard(f,edit){const generation=session.generation(),ticket=context.capture(),epoch=session.capability(f).epoch;return ()=>generation===session.generation() && context.isCurrent(ticket) && (!edit || epoch===session.capability(f).epoch && session.canEdit(f));}
+ function guard(f,edit){const generation=session.generation(),ticket=context.capture(),epoch=session.capability(f).epoch;return ()=>generation===session.generation() && context.isCurrent(ticket) && epoch===session.capability(f).epoch && (!edit || session.canEdit(f));}
  function assertCurrent(current){if(!current())throw Object.assign(new Error('账号或家庭权限已变化'),{code:'STALE'});}
  return {
   async choose(f,source){
@@ -32,11 +32,12 @@ function createMedia(platform,api,session,context){
    let pending=inFlight.get(flightKey);
    if(!pending){
     pending=(async()=>{
-     const result=await call('downloadFile',{url:config.apiBase+'/families/'+encodeURIComponent(f)+'/assets/'+encodeURIComponent(assetId)+'/'+kind,header:{Authorization:'Bearer '+session.token()},timeout:30000});
+     const result=await call('downloadFile',{url:config.resolveApiBase(platform)+'/families/'+encodeURIComponent(f)+'/assets/'+encodeURIComponent(assetId)+'/'+kind,header:{Authorization:'Bearer '+session.token()},timeout:30000});
      if(!current()){try{platform.getFileSystemManager().unlink({filePath:result.tempFilePath,fail(){}});}catch(e){}assertCurrent(current);}
      if(result.statusCode!==200){
-      if(result.statusCode===403 && draft){session.capability(f,'viewer');throw Object.assign(new Error('编辑权限已变化'),{code:'EDIT_ACCESS_REVOKED',familyId:f});}
-      if(result.statusCode===404){
+      // downloadFile does not expose the JSON error. Verify the actual
+      // membership before treating a policy change as an editor downgrade.
+      if([401,403,404].includes(result.statusCode)){
        const members=await api.request('/families/'+encodeURIComponent(f)+'/members');assertCurrent(current);
        const own=members.find(m=>m.user_id===session.user().id && m.status==='active');
        if(draft && (!own || !['admin','editor'].includes(own.role))){session.capability(f,own?own.role:null);throw Object.assign(new Error('编辑权限已变化，草稿暂不可查看'),{code:'EDIT_ACCESS_REVOKED',familyId:f});}
@@ -50,7 +51,11 @@ function createMedia(platform,api,session,context){
    try{const filePath=await pending;assertCurrent(current);return filePath;}
    finally{if(inFlight.get(flightKey)===pending)inFlight.delete(flightKey);}
   },
-  async preview(f,assetId,options){const path=await this.image(f,assetId,options);if(path)platform.previewImage({current:path,urls:[path]});}
+  async preview(f,assetId,options){
+   const current=guard(f,!!(options && options.draft));
+   const path=await this.image(f,assetId,options);
+   assertCurrent(current);
+   if(path)platform.previewImage({current:path,urls:[path]});}
  };
 }
 module.exports={createMedia};

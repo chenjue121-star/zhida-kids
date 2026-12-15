@@ -1,0 +1,217 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { storage } = require('./helpers');
+
+function harness(name) {
+  const root=path.resolve(__dirname,'..');
+  for (const key of Object.keys(require.cache)) {
+    if (key.startsWith(root+'/services/') || key.startsWith(root+'/pages/')) delete require.cache[key];
+  }
+  let definition;
+  const patches=[];
+  global.wx={...storage(),showModal:o=>o.success({confirm:true}),showToast(){}};
+  global.Page=d=>definition=d;
+  require('../pages/'+name+'/'+name);
+  delete global.Page;
+  const p={...definition,data:structuredClone(definition.data),setData(values){
+    patches.push(values);
+    for(const [key,value] of Object.entries(values)){
+      const keys=key.replace(/\[(\d+)\]/g,'.$1').split('.');
+      let target=this.data;
+      for(const k of keys.slice(0,-1))target=target[k];
+      target[keys.at(-1)]=value;
+    }
+  }};
+  const rt=require('../services/runtime').getRuntime();
+  rt.session.set({token:'test',user:{id:'u'}});
+  require('../services/page').selectFamily('f');
+  rt.session.capability('f','editor');
+  p.familyId='f';p._visible=true;p.data.writable=true;p.data.ready=true;
+  rt.api.request=async url=>url.endsWith('/members')?[{user_id:'u',role:'editor',status:'active'}]:[{id:'a',nickname:'豆豆'},{id:'b',nickname:'果果'}];
+  return {p,rt,patches};
+}
+
+function batch(selected=false){
+  return {id:'batch',default_child_id:'a',items:[],candidates:[{
+    id:'c',version:selected?2:1,selected,category:'top',owners:[{child_id:'a',fit:'fit'}]
+  }]};
+}
+
+for (const name of ['wardrobe','wardrobe-removed']) {
+  test(name+' limits thumbnail concurrency, skips previous pages and patches only individual image fields',async()=>{
+    const {p,rt,patches}=harness(name);
+    p.data.items=Array.from({length:30},(_,i)=>({id:String(i),asset_id:'photo'+i}));
+    let pending=0,peak=0;const calls=[];
+    rt.media.image=async(f,id,options)=>{
+      calls.push({id,options});peak=Math.max(peak,++pending);
+      await new Promise(r=>setImmediate(r));pending--;return '/thumb/'+id;
+    };
+    await p.loadImages(()=>true);
+    assert.ok(peak<=4);assert.equal(calls.length,30);
+    assert.ok(calls.every(c=>c.options?.thumbnail && !c.options?.draft));
+    assert.ok(patches.every(entry=>!Object.hasOwn(entry,'items')));
+    assert.equal(p.data.items[29].image,'/thumb/photo29');
+    p.data.items.push({id:'30',asset_id:'photo30'});
+    await p.loadImages(()=>true);
+    assert.equal(calls.length,31);
+  });
+  test(name+' stops queued downloads after the page is hidden',async()=>{
+    const {p,rt}=harness(name);
+    p.data.items=Array.from({length:24},(_,i)=>({id:String(i),asset_id:'a'+i}));
+    let calls=0;
+    rt.media.image=async()=>{calls++;return '/late';};
+    const promise=p.loadImages(()=>true);
+    p.onHide();await promise;
+    assert.ok(calls<=4);assert.ok(!p.data.items.some(g=>g.image));
+  });
+}
+
+for(const name of ['intake','intake-confirm']){
+  test(name+' preserves the batch on a temporary outage and rechecks without resubmitting',async()=>{
+    const {p,rt}=harness(name);p.batchId='batch';p.update(batch());p.images=()=>{};
+    let requests=0;
+    rt.intake.get=async()=>{
+      if(!requests++)throw Object.assign(new Error('断网'),{code:'NETWORK'});
+      return batch(true);
+    };
+    try{
+      await p.refresh();
+      assert.ok(p.data.progressError);assert.ok(p._timer);assert.equal(p.data.batch.id,'batch');
+      await p.refresh();assert.equal(p.data.progressError,'');assert.equal(p.data.batch.candidates[0].selected,true);
+      assert.equal(requests,2);
+    } finally {p.onHide();}
+  });
+  test(name+' drops older background reads and never retries after edit access is revoked',async()=>{
+    const {p,rt}=harness(name);p.batchId='batch';p.update(batch());p.images=()=>{};
+    let release;rt.intake.get=()=>new Promise(r=>release=r);
+    const stale=p.refresh();
+    rt.intake.get=async()=>batch(true);await p.refresh();release(batch());await stale;
+    assert.equal(p.data.batch.candidates[0].selected,true);
+    rt.intake.get=async()=>{rt.session.capability('f','viewer');throw Object.assign(new Error('无编辑权限'),{familyId:'f',code:'EDIT_ACCESS_REVOKED'});};
+    await p.refresh();assert.equal(p.data.batch,null);assert.equal(p.data.writable,false);assert.ok(!p._timer);
+  });
+}
+
+test('saving cannot race the authoritative reread of a checkbox change',async()=>{
+  const {p,rt}=harness('intake-confirm');p.batchId='batch';p.update(batch());p.images=()=>{};
+  let release;rt.intake.get=()=>new Promise(r=>release=r);rt.intake.candidate=async()=>({});
+  const changing=p.select({detail:{value:['c']}});
+  await new Promise(r=>setImmediate(r));assert.equal(p.data.busy,true);
+  release(batch(true));await changing;
+  assert.equal(p.data.busy,false);assert.equal(p.entries()[0].expected_version,2);
+});
+
+test('a different selection arriving during the confirmation dialog is not silently submitted',async()=>{
+  const {p,rt}=harness('intake-confirm');p.batchId='batch';p.update(batch(true));
+  let modal,saves=0;global.wx.showModal=opts=>modal=opts;
+  rt.intake.confirm=async()=>{saves++;};p.refresh=()=>{};
+  const pending=p.save();const changed=batch(true);changed.candidates.push({...changed.candidates[0],id:'extra'});
+  p.update(changed);modal.success({confirm:true});await pending;
+  assert.equal(saves,0);assert.match(p.data.error,/重新核对/);
+});
+
+test('returning from a preview retains unsaved owner choices after rechecking access',async()=>{
+  const {p,rt}=harness('garment-owners');p.mode='sharing';p.id='g';
+  rt.wardrobe.get=async()=>({id:'g',version:1,owners:[{child_id:'a',fit:'fit'}]});
+  await p.reload();p.choose({detail:{value:['a','b']}});p.fit({currentTarget:{dataset:{id:'b'}},detail:{value:2}});
+  p.onHide();await p.onShow();await new Promise(r=>setImmediate(r));
+  assert.equal(p.data.choices[1].selected,true);assert.equal(p.data.choices[1].fit,'large');
+  p.onHide();rt.api.request=async()=>[{user_id:'u',role:'viewer',status:'active'}];
+  await p.onShow();await new Promise(r=>setImmediate(r));
+  assert.deepEqual(p.data.choices,[]);assert.equal(p.data.writable,false);
+});
+
+test('an initial network failure can be retried without opening another page',()=>{
+  for(const name of ['intake','intake-confirm','garment-edit','garment-owners']){
+    const markup=fs.readFileSync(path.resolve(__dirname,'../pages',name,name+'.wxml'),'utf8');
+    assert.match(markup,/wx:elif="{{!ready[^"]*}}" bindtap="reload"/,name);
+  }
+});
+
+test('when the last selected child has gone, wardrobe and subsequent garment actions use the same active child', async()=>{
+  const {p,rt}=harness('wardrobe');rt.session.write('f','child','archived');
+  let filters;rt.wardrobe.list=async(f,query)=>{filters=query;return {items:[],total:0};};
+  rt.intake.list=async()=>[];await p.reload();
+  assert.equal(filters.child_id,'a');assert.equal(p.data.child.id,'a');
+  assert.equal(rt.session.read('f','child'),'a');assert.equal(rt.context.capture().current.childId,'a');
+  assert.equal(p.data.loading,false);
+});
+
+test('switching a filter only reloads matching garments and exposes the active filters', async()=>{
+  const {p,rt}=harness('wardrobe');let calls=0;
+  p.data.child={id:'a'};p.data.stateIndex=2;p.data.categoryKey='top';p.syncFilters();
+  rt.api.request=async()=>{throw new Error('unexpected membership request');};
+  rt.wardrobe.list=async(f,query)=>{calls++;assert.equal(query.category,'top');assert.equal(query.state,'washing');return {items:[],total:0};};
+  await p.reload(true);
+  assert.equal(calls,1);assert.match(p.data.filterLabel,/待洗/);assert.match(p.data.filterLabel,/上衣/);
+  assert.equal(p.data.emptyCloset,false);
+});
+
+test('more than 100 selections cannot start a bulk write', async()=>{
+  const {p,rt}=harness('wardrobe');p.data.items=Array.from({length:101},(_,i)=>({id:String(i)}));
+  let requests=0;rt.wardrobe.bulk=async()=>{requests++;throw new Error('over limit');};
+  p.selectAll();p.openBulk({currentTarget:{dataset:{action:'archive'}}});
+  assert.equal(p.data.bulkSheet,false);
+  p.data.bulkAction='archive';await p.applyBulk();assert.equal(requests,0);
+});
+
+test('the unknown color choice is exclusive and users can switch back to it',()=>{
+  const {p}=harness('garment-edit');p.openColors();p.colors({detail:{value:['unknown','red']}});
+  assert.deepEqual(p.data.colorDraft,['red']);p.colors({detail:{value:['unknown','red']}});
+  assert.deepEqual(p.data.colorDraft,['unknown']);
+});
+
+test('garment detail explains fit and availability before an outfit is attempted',()=>{
+  const {p,rt}=harness('garment-detail');rt.session.write('f','child','a');
+  const garment={id:'coat',version:1,state:'washing',owners:[{child_id:'a',fit:'unknown'}]};
+  p.showGarment(garment);assert.match(p.data.outfitHint,/待洗/);
+  p.showGarment({...garment,state:'ready'});assert.match(p.data.outfitHint,/合身/);
+  p.showGarment({...garment,state:'ready',owners:[{child_id:'a',fit:'fit'}]});
+  assert.equal(p.data.outfitHint,'');
+  p.data.pendingArchive=true;p.outfit();assert.equal(rt.session.read('f','outfit-origin'),undefined);
+});
+
+test('closing a bulk dialog with an uncertain outcome keeps recovery reachable without trapping selection mode',()=>{
+  const {p}=harness('wardrobe');
+  p.data.bulkMode=true;p.data.bulkSheet=true;p.data.pendingOperation=true;p.data.items=[{id:'g'}];p.setSelection(['g']);
+  p.closeBulk();
+  assert.equal(p.data.bulkMode,false);assert.equal(p.data.bulkSheet,false);assert.equal(p.data.pendingOperation,true);
+  assert.deepEqual(p.data.selected,[]);
+});
+
+test('unfinished local uploads and missing receipts stay reachable when the cloud pending list is empty',async()=>{
+  const {rt}=harness('wardrobe');
+  rt.session.write('f','intake-operation:last',{operation_id:'lost',entries:[{candidate_id:'c'}]});
+  rt.session.write('f','intake-local:first',[{client_id:'p',status:'uploadFailed',local_path:'/local'}]);
+  rt.session.write('f','intake-local:done',[{client_id:'other',asset_id:'file'}]);
+  rt.session.write('f','intake-local:removed',[{client_id:'r',discarded:true}]);
+  rt.session.write('other','intake-operation:elsewhere',{operation_id:'other'});
+  rt.api.request=async()=>[];
+  const list=await rt.intake.list('f');
+  assert.deepEqual(list.map(b=>b.id).sort(),['first','last']);
+  assert.equal(list.find(b=>b.id==='first').localCount,1);
+  assert.equal(list.find(b=>b.id==='last').pendingConfirmation,true);
+  assert.ok(!JSON.stringify(list).includes('/local'));
+  rt.session.set({token:'new',user:{id:'someone'}});rt.session.capability('f','editor');
+  assert.deepEqual(await rt.intake.list('f'),[]);
+});
+
+test('a failed local upload and a server draft for the same batch have a single continuation entry',async()=>{
+  const {rt}=harness('wardrobe');
+  rt.session.write('f','intake-local:b',[{client_id:'p',status:'uploadFailed'}]);
+  rt.api.request=async()=>[{id:'b',items:[{client_id:'p'}],pending_candidates_count:3,unresolved_items_count:1}];
+  const list=await rt.intake.list('f');
+  assert.equal(list.length,1);assert.equal(list[0].pending_candidates_count,3);assert.equal(list[0].localCount,1);
+});
+
+test('reconciling an acknowledged upload never resends an already stored or discarded photo',()=>{
+  const {p}=harness('intake');p.batchId='b';
+  p.store([{client_id:'one',local_path:'/one',status:'uploading'},{client_id:'two',local_path:'/two',status:'uploadFailed'}]);
+  p.update({id:'b',items:[
+    {id:'i',source:'camera',client_id:'one',asset_id:'asset',status:'succeeded'},
+    {id:'j',source:'camera',client_id:'two',discarded:true}
+  ],candidates:[]});
+  assert.equal(p.local()[0].asset_id,'asset');assert.ok(!p.local().some(x=>!x.asset_id && !x.discarded));
+});

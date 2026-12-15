@@ -1,3 +1,4 @@
+const {loadPieces}=require('./photo-queue');
 const {getRuntime}=require('./runtime');
 const {navigate}=require('./page');
 const {display,label,fits}=require('./garment-forms');
@@ -45,7 +46,7 @@ function currentItems(page,d){const c=page._outfitContext;return c && (!c.child 
 function currentWarnings(page){const d=page.data.draft;return d?[...(d.main_items||[]),...(d.backup && d.backup.items||[])].map(i=>i.currentIssue).filter(Boolean):[];}
 function errorState(e){return {error:e.message || '操作失败，请重试',conflict:e.status===409 && e.code==='VERSION_CONFLICT'};}
 const presentationReset={latestPlan:null,periods:[],sharingReason:'',sharingId:'',reservationChanges:null,sharingGarment:null,sharingReady:false,sharingValidation:'',notSaved:false,members:[],childNickname:'',childAge:'',childInitial:'',targetDateLabel:'',dateLabel:'',todayLabel:'',tomorrowLabel:'',sceneLabel:'',preferenceLabel:'',reviewIdentity:null,reviewSnapshot:null,packingItems:[],sharingSummary:[],sharingSources:[],completedView:null,latestView:null,planViews:[],operationOpen:false,operationItem:null};
-function location(){const {session}=getRuntime(),v=session.read('_','location');return v && v.mode==='manual'?{city:v.city}:{};}
+function location(family,child){const rt=getRuntime(),fid=family || rt.session.read('_','family'),cid=child || rt.session.read(fid,'child');return rt.outfitLocation.read(fid,cid);}
 function bindPage(page){
  const rt=getRuntime(),family=rt.session.read('_','family'),owner={user:rt.session.user() && rt.session.user().id,generation:rt.session.generation(),family,child:family && rt.session.read(family,'child')};
  if(!page._owner || Object.keys(owner).some(k=>page._owner[k]!==owner[k])){
@@ -59,8 +60,14 @@ function bindPage(page){
 }
 function writable(page){return !!(!page.data.completedPlan && !page.data.draftFrozen && !(page.data.draft && page.data.draft.status==='completed') && page.data.ready && page.data.writable && getRuntime().session.canEdit(page.familyId));}
 function sync(page){const rt=getRuntime(),d=rt.outfitStore.get();if(!d)return;const pending=rt.outfits.pending(page.familyId,d.target_date,d.child_id);page.setData({draft:draftView(d,currentItems(page,d)),dirty:!!d.dirty,sourceOrigin:!!d.source_origin,unknownResult:!!pending,draftFrozen:!!(pending && pending.payload && pending.payload.draft_id===d.draft_id),weatherAcknowledged:!!d.weather_acknowledged});}
-function payload(page){const rt=getRuntime(),d=rt.outfitStore.payload();return {...d,...location(),...(page._location || {}),weather_acknowledged:!!d.weather_acknowledged};}
-async function images(page){const rt=getRuntime(),generation=rt.session.generation(),epoch=rt.session.capability(page.familyId).epoch,ticket=rt.context.capture(),load=page._load || 0;const valid=()=>page._visible!==false && load===(page._load || 0) && generation===rt.session.generation() && epoch===rt.session.capability(page.familyId).epoch && rt.context.isCurrent(ticket);const d=page.data.draft;if(!d)return;const all=[...(d.main_items || []),...(d.backup && d.backup.items || [])];for(const i of all){if(!i.asset_id)continue;try{const path=await rt.media.image(page.familyId,i.asset_id);if(!valid())return;const current=page.data.draft;if(!current || current.draft_id!==d.draft_id || current.revision!==d.revision)return;const apply=list=>list.map(x=>itemId(x)===itemId(i)?{...x,image:path}:x);page.setData({draft:{...current,main_items:apply(current.main_items),backup:{...current.backup,items:apply(current.backup.items)}}});}catch(e){if(page.handleAccessError(e,generation))return;if(valid())page.setData({imageMessage:'部分原图暂不可用，可点衣物重新查看。'});}}}
+function payload(page){const rt=getRuntime(),{city,lat,lon,...d}=rt.outfitStore.payload();return {...d,...location(page.familyId,d.child_id),weather_acknowledged:!!d.weather_acknowledged};}
+async function images(page){
+ const d=page.data.draft;
+ if(!d)return;
+ const rt=getRuntime(),generation=rt.session.generation(),samePage=ticket(page,{draft:false});
+ const current=()=>samePage() && page.data.draft && page.data.draft.draft_id===d.draft_id && page.data.draft.revision===d.revision;
+ return loadPieces(page,'draft',current,rt.media,generation);
+}
 async function preview(page,e){const id=e.currentTarget.dataset.id,d=page.data.draft;const i=[...(d && d.main_items || []),...(d && d.backup && d.backup.items || [])].find(x=>itemId(x)===String(id));if(i && i.asset_id)return page.run(()=>getRuntime().media.preview(page.familyId,i.asset_id));}
 function ticket(page,{draft=true}={}){const rt=getRuntime(),generation=rt.session.generation(),access=rt.session.capability(page.familyId).epoch,context=rt.context.capture(),load=page._load||0,d=rt.outfitStore.get();return ()=>page._visible!==false && load===(page._load||0) && generation===rt.session.generation() && access===rt.session.capability(page.familyId).epoch && rt.context.isCurrent(context) && (!draft || !d || (()=>{const n=rt.outfitStore.get();return n && n.draft_id===d.draft_id && n.revision===d.revision;})());}
 async function refreshContext(page,{open=true,dateMode,basisOverride,valid=()=>true}={}){
@@ -70,7 +77,7 @@ async function refreshContext(page,{open=true,dateMode,basisOverride,valid=()=>t
  const assertCurrent=()=>{if(!current())throw Object.assign(new Error('已切换当前搭配'),{code:'STALE'});};
  const currentDraft=rt.outfitStore.get();
  let basis=basisOverride || (currentDraft && String(currentDraft.child_id)===String(cid) && currentDraft.target_date===initialDate?{scene:currentDraft.scene,preference_mode:currentDraft.preference_mode,designated_member_id:currentDraft.designated_member_id}:rt.session.read(fid,'outfit-basis:'+cid)) || {scene:'daily',preference_mode:'family'};
- const query={child_id:cid,...basis,...location(),...(page._location || {})};
+ const query={child_id:cid,...basis,...location(fid,cid)};
  if(initialDate)query.target_date=initialDate;else query.date_mode=dateMode || rt.outfitStore.dateMode(fid,cid) || 'today';
  let result=await rt.outfits.context(fid,query);assertCurrent();rt.session.capability(fid,result.role);
  if(open && rt.session.canEdit(fid)){
@@ -83,7 +90,7 @@ async function refreshContext(page,{open=true,dateMode,basisOverride,valid=()=>t
   if(basisOverride && restored.scene!==basisOverride.scene)restored=rt.outfitStore.patch({scene:basisOverride.scene});
   const restoredBasis={scene:restored.scene,preference_mode:restored.preference_mode,designated_member_id:restored.designated_member_id};
   if(JSON.stringify([basis.scene,basis.preference_mode,basis.designated_member_id || null])!==JSON.stringify([restoredBasis.scene,restoredBasis.preference_mode,restoredBasis.designated_member_id || null])){
-   result=await rt.outfits.context(fid,{child_id:cid,target_date:result.target_date,...restoredBasis,...location(),...(page._location||{})});assertCurrent();rt.session.capability(fid,result.role);
+   result=await rt.outfits.context(fid,{child_id:cid,target_date:result.target_date,...restoredBasis,...location(fid,cid)});assertCurrent();rt.session.capability(fid,result.role);
   }
   basis=restoredBasis;sync(page);
  }

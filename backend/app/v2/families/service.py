@@ -10,7 +10,9 @@ from app.v2.core.clock import utcnow
 from app.v2.core.errors import fail
 from app.v2.families.access import check_version, family_access
 from app.v2.families.models import Family, Invitation, Membership, MutationReceipt
+from app.v2.identity.access import lock_active_user
 from app.v2.identity.models import User
+from app.v2.operations.authorization import require_current_consent
 
 
 def family_json(family):
@@ -64,18 +66,23 @@ def receipt(db, user, operation, key, payload, execute, replay_guard=None):
 
 
 def create_family(db, user, body, key):
-    db.execute(select(User.id).where(User.id == user.id).with_for_update()).scalar_one()
+    user = lock_active_user(db, user.id)
+    settings = db.info.get('v2_settings')
 
     def create():
         family = Family(**body.model_dump(), created_by=user.id)
         db.add(family)
         db.flush()
+        require_current_consent(db, user, settings)
         db.add(Membership(family_id=family.id, user_id=user.id, role='admin'))
         db.flush()
         return family_json(family)
 
-    return receipt(db, user, 'create_family', key, body.model_dump(mode='json'), create,
-                   lambda result: family_access(db, int(result['id']), user, lock=True))
+    def guard_replay(result):
+        family_access(db, int(result['id']), user, lock=True)
+        require_current_consent(db, user, settings)
+
+    return receipt(db, user, 'create_family', key, body.model_dump(mode='json'), create, guard_replay)
 
 
 def update_family(db, family, body):

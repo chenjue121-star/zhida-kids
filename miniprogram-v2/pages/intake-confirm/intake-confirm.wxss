@@ -5,7 +5,10 @@
 .b-candidate-check checkbox{width:44px;height:44px;left:-16px;right:auto}
 .b-candidate-copy{flex:1;min-width:0}
 .b-candidate-name{font-size:14px;font-weight:650;line-height:1.45;overflow-wrap:anywhere}
-.b-candidate-source{font-size:11px;line-height:1.5;color:#738477;margin:2px 0}
-.b-candidate-meta{font-size:12px;line-height:1.6;color:#62756a;overflow-wrap:anywhere}
-.b-page .b-candidate-original{min-height:44px;padding:6px 0;text-align:left;font-size:11px;font-weight:500;background:transparent;line-height:1.5}
-.b-page .b-candidate-review{width:44px;min-height:44px;flex-shrink:0;padding:0;background:transparent;font-size:12px;font-weight:500;color:#267a42}
+.b-candidate-source{font-size:12px;line-height:1.5;color:#54697d;margin:2px 0}
+.b-candidate-meta{font-size:13px;line-height:1.6;color:#54697d;overflow-wrap:anywhere}
+.b-page .b-candidate-original{min-height:44px;padding:6px 0;text-align:left;font-size:12px;font-weight:500;background:transparent;line-height:1.5}
+.b-page .b-candidate-review{width:44px;min-height:44px;flex-shrink:0;padding:0;background:transparent;font-size:13px;font-weight:500;color:#267a42}
+.b-candidate-name{font-size:15px}
+.b-candidate-image,.b-candidate-placeholder{width:68px;height:80px}
+@media(max-width:340px){.b-candidate-image,.b-candidate-placeholder{width:52px;height:64px}}

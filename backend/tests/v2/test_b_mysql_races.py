@@ -179,3 +179,23 @@ def test_mysql_two_workers_claim_once_and_provider_runs_without_db_checkout(mysq
     with mysql_sessions() as db:
         attempt = db.get(RecognitionAttempt, attempt_id)
         assert attempt.status == 'succeeded' and attempt.tries == 1
+
+
+def test_mysql_archive_receipt_matches_fresh_session_at_second_boundary(mysql_sessions):
+    """MySQL DATETIME(0) must not round the stored archive into the next day."""
+    from app.v2.wardrobe.schemas import Archive
+    fid, uid, bid, _, candidate = setup_candidate(mysql_sessions)
+    with mysql_sessions.begin() as db:
+        confirmed = action(fid, uid, bid, candidate, uuid4().hex)(db)
+        saved = confirmed['results'][0]['garment']
+    body = Archive(expected_version=saved['version'], operation_id=uuid4().hex)
+    with mysql_sessions.begin() as db:
+        user = db.get(User, uid)
+        family, _ = family_access(db, fid, user, lock=True)
+        garment = wardrobe.get_garment(db, fid, int(saved['id']), lock=True)
+        receipt = wardrobe.single_operation(db, family, user, garment, 'archive', body,
+            key=body.operation_id, now=datetime(2026, 12, 14, 23, 59, 59, 900000))
+    with mysql_sessions() as db:
+        current = wardrobe.get_garment(db, fid, int(saved['id']))
+        assert wardrobe.garment_json(db, current) == receipt
+        assert receipt['archived_at'] == '2026-12-14T23:59:59Z'

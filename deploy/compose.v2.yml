@@ -1,0 +1,60 @@
+name: zhida-v2
+
+x-app: &app
+  image: zhida-v2:${ZHIDA_RELEASE_TAG:?Set a reviewed release tag}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.v2
+  env_file:
+    - ${ZHIDA_ENV_FILE:?Set the absolute private production env file path}
+  environment:
+    V2_PRIVATE_STORAGE_DIR: /app/var/private-media
+  volumes:
+    - private-media:/app/var/private-media
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '5'
+
+services:
+  preflight:
+    <<: *app
+    profiles: [tools]
+    command: [python, scripts/launch_check.py, --env-file, /dev/null]
+  migrate:
+    <<: *app
+    profiles: [tools]
+    command: [python, -m, alembic, -c, alembic-v2.ini, upgrade, head]
+  api:
+    <<: *app
+    restart: unless-stopped
+    ports:
+      - 127.0.0.1:8001:8001
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ops/ready', timeout=5).close()"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+  worker:
+    <<: *app
+    command: [python, -m, app.v2.jobs.worker]
+    restart: unless-stopped
+    stop_grace_period: 130s
+    healthcheck:
+      test: [CMD, python, scripts/launch_check.py, --env-file, /dev/null, --worker-only]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+volumes:
+  private-media:
+

@@ -1,1 +1,26 @@
 @import "../../b.wxss";
+.b-summary-actions>button{width:auto;flex:none;white-space:nowrap}
+
+.b-receipt{margin:6px 0 10px;border-bottom:1px solid #e2eae4}
+.b-receipt .link,.b-active-filters{display:flex;align-items:center;justify-content:space-between;width:100%;gap:8px;font-size:13px}
+.b-receipt .link>text:last-child,.b-active-filters .link{flex:none;font-size:13px;min-width:44px;text-align:center}
+.b-active-filters{padding:0 10px;border-radius:8px;color:#285c38;background:#eef7eb;margin:0 0 12px}
+.b-footer-note.b-over-limit{color:#9b2929}
+.b-card-name{font-size:15px}
+.b-card-meta,.b-card .b-state,.b-photo-label{font-size:12px}
+.b-card-meta{color:#54697d}
+.b-card .b-state{padding:2px 7px;margin-top:5px;border-radius:5px;background:#eef7ed}
+.b-card .b-state.washing{background:#fbf5e7}
+.b-card .b-state.missing{background:#fbefed;color:#8b4c46}
+.b-page .b-toolbar{font-size:18px}
+.b-card.selected .b-card-photo{border-color:#267a42}
+.b-card-photo,.b-photo-empty,.b-add-tile{height:152px}
+.b-child-name{font-size:17px}
+.b-draft{font-size:14px;font-weight:600;padding:9px 12px}
+.b-draft .b-muted{font-weight:400;margin-top:3px}
+.b-summary,.b-summary button,.b-chip,.b-toolbar button,.b-draft button{font-size:14px}
+.b-chip{padding:9px 8px}
+.b-child .b-switch,.b-child-copy .meta,.b-draft .b-muted{font-size:12px}
+.b-filter-options button{padding:10px 12px;flex-basis:88px}
+.b-filter-options .b-choice.active{padding-left:22px}
+@media (min-width:520px){.b-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}

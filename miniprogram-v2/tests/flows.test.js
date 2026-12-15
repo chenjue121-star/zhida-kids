@@ -239,6 +239,8 @@ test('my page skips a child request for a family no longer accessible',async()=>
  const {p,runtime,requests,reply}=harness('my');runtime.session.write('_','family','10');
  p.data.ready=true;p.data.child={id:'private'};
  const pending=p.reload();assert.equal(p.data.ready,false);assert.equal(p.data.child,null);
+ assert.ok(requests[0].url.endsWith('/privacy/status'));
+ reply({accepted:true,guardian_accepted:true,consent_required:false});await tick();
  reply({user:{id:'1'},families:[{id:'20'}]});await tick();
  const oldRequest=requests.some(r=>r.url.includes('/families/10/children'));
  if(requests.length)reply([]);await pending;

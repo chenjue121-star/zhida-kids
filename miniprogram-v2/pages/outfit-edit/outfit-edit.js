@@ -1,3 +1,4 @@
+const {forEachPhoto}=require('../../services/photo-queue');
 const {getRuntime}=require('../../services/runtime');
 const {definePage,navigate,confirmation,membership}=require('../../services/page');
 const {fits,label}=require('../../services/garment-forms');
@@ -12,7 +13,7 @@ Page(definePage({
   backupOpen:false,backupMode:'none',stagedBackup:null,backupChoices:[],
   unknownResult:false,draftFrozen:false,sourceOrigin:false,reason:'',imageMessage:''
  },
- onLoad(o){this.data.targetDate=o.date || '';this.origin=o.origin==='1';this.requestedItem=o.item;this.requestedUsage=o.usage || 'main';},
+ onLoad(o){this.data.targetDate=o.date || '';this.origin=o.origin==='1';this.requestedBackup=o.backup==='1';this.requestedItem=o.item;this.requestedUsage=o.usage || 'main';},
  onShow(){
   this._visible=true;this._knownItems=new Map();this._vacantItems=[];this.closeItem();
   this.setData({members:[],lockedItems:[],excludedItems:[],emptySlots:[],backupLabel:'无备用',packingCount:0,reason:'',imageMessage:''});
@@ -34,6 +35,10 @@ Page(definePage({
   }
   this.syncDraft();
   if(this.data.draft && this.data.draft.status==='completed')this.setData({writable:false,error:'这份草稿已经选定，请从首页明确修改或新增一套。'});
+  if(this.requestedBackup && v.writable(this)){
+   this.requestedBackup=false;
+   this.openBackup();
+  }
   if(this.requestedItem){
    const id=this.requestedItem,usage=this.requestedUsage;this.requestedItem=null;
    if(v.writable(this))this.openItem({currentTarget:{dataset:{id,usage}}});
@@ -86,13 +91,17 @@ Page(definePage({
  async hydrateChoices(key,requestKey){
   const rt=getRuntime(),current=v.ticket(this),request=this[requestKey],generation=rt.session.generation(),original=this.data[key];
   const valid=()=>current() && request===this[requestKey] && (key==='candidates'?this.data.candidateOpen:this.data.backupOpen);
-  for(const i of original){
-   if(!i.asset_id || i.image)continue;
-   try{
-    const image=await rt.media.image(this.familyId,i.asset_id);if(!valid())return;
-    this.setData({[key]:this.data[key].map(x=>v.itemId(x)===v.itemId(i)?{...x,image}:x)});
-   }catch(e){if(this.handleAccessError(e,generation))return;if(valid())this.setData({imageMessage:'部分原图暂不可用，仍可查看衣物资料。'});}
-  }
+  await forEachPhoto(original,valid,async (item,index)=>{
+    if(!item.asset_id || item.image)return;
+    const path=key+'['+index+']';
+    try{
+      const image=await rt.media.image(this.familyId,item.asset_id,{thumbnail:true});
+      if(valid() && this.data[key][index] && this.data[key][index].asset_id===item.asset_id)this.setData({[path+'.image']:image});
+    }catch(e){
+      if(this.handleAccessError(e,generation))return;
+      if(valid())this.setData({[path+'.imageError']:true,imageMessage:'部分照片暂时无法加载，仍可查看衣物资料。'});
+    }
+  });
  },
  choiceItems(items=[]){
   this.remember(items);

@@ -15,7 +15,7 @@ from app.v2.outfits.models import OutfitPlan, PlanRevision, Recommendation, Reco
 from app.v2.preferences import service as preferences
 from app.v2.recognition.operations import digest, lookup, run_operation
 from app.v2.wardrobe.models import Clothing, ChildClothing
-from app.v2.wardrobe.service import garment_json, get_garment
+from app.v2.wardrobe.service import garment_json, garments_json, get_garment
 from app.v2.weather import forecast
 
 EDITORS = ('admin', 'editor')
@@ -98,14 +98,13 @@ def capture(db, fid, user, body, weather, lock=False, write=True):
     ).order_by(Clothing.id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
-    garments = []
-    for garment, relation in db.execute(query):
-        value = garment_json(db, garment, lock=lock)
+    rows = db.execute(query).all()
+    garments = garments_json(db, [garment for garment, _ in rows], lock=lock)
+    for value, (_, relation) in zip(garments, rows):
         value.update(garment_id=value['id'], expected_version=value['version'], fit=relation.fit)
         value['eligible'] = rules.eligible(value, weather, comfort)
         value['eligibility_reason'] = None if value['eligible'] else (
             '合身情况需核对' if relation.fit == 'unknown' else '当前可用、合身或舒适条件不符')
-        garments.append(value)
     measurement_query = select(ChildMeasurement).where(ChildMeasurement.child_id == child.id).order_by(
         ChildMeasurement.measured_on.desc(), ChildMeasurement.id.desc()).limit(1)
     if lock:
@@ -225,6 +224,33 @@ def backup_errors(state, body, main, backup):
     return errors
 
 
+def recommendation_options(state, body, params):
+    garments = state['garments']
+    if body.backup.mode == 'none':
+        return rules.options(garments, **params)
+    by_id = {g['garment_id']: g for g in garments}
+    backup = []
+    for entry in body.backup.items:
+        item = by_id.get(str(entry.garment_id))
+        if item is None or item['version'] != entry.expected_version or not item['eligible']:
+            return []
+        backup.append(item)
+    if not backup:
+        return []
+    if body.backup.mode == 'full':
+        # Validate the backup once. Only the duplicate-set check depends on the main outfit.
+        if backup_errors(state, body, [], backup):
+            return []
+        backup_ids = {rules.identity(i) for i in backup}
+        return rules.options(garments, **params,
+            compatible=lambda combo: {rules.identity(i) for i in combo} != backup_ids)
+    # A specific replacement still needs its original in the main outfit.
+    required = [entry.replaces_garment_id for entry in body.backup.items if entry.replaces_garment_id]
+    params = {**params, 'locked_ids': [*params['locked_ids'], *required]}
+    return rules.options(garments, **params,
+        compatible=lambda combo: not backup_errors(state, body, combo, backup))
+
+
 def request_record(db, fid, user, body):
     return db.scalar(select(RecommendationRequest).where(RecommendationRequest.family_id == fid,
         RecommendationRequest.actor_id == user.id, RecommendationRequest.request_id == body.request_id)
@@ -268,40 +294,41 @@ def recommend(db, request, fid, user, body):
         db.flush()
         return response
     params = rule_parameters(state, body)
-    baseline = rules.generate(state['garments'], **params)
-    combinations = rules.options(state['garments'], **params)
-    backup = [g for entry in body.backup.items for g in state['garments'] if g['garment_id'] == str(entry.garment_id)]
-    if body.backup.mode != 'none':
-        combinations = [combo for combo in combinations if not backup_errors(state, body, combo, backup)]
-        if combinations:
-            baseline['items'] = combinations[0]
-        else:
-            baseline.update(items=[], missing=[{'code': 'BACKUP_REVIEW_REQUIRED',
-                'message': '无法保持已确认备用兼容，请家长重新核对或移除备用'}])
+    combinations = recommendation_options(state, body, params)
     db.flush()
     attempt_id, original_version = attempt.id, state['input_version']
     # Commit the durable request identity and release SQL before model transport.
     db.commit()
     source = 'rules'
-    result = None
+    result = reason = provider_warning = None
     if combinations:
         provider = getattr(request.app.state, 'outfit_provider', None)
         if provider is not None:
             try:
                 result = provider.recommend({'scene': body.scene, 'styles': state['styles'], 'combinations': combinations})
             except Exception:
-                baseline['warnings'].append({'code': 'PROVIDER_UNAVAILABLE', 'message': '推荐服务暂不可用，已按相同规则准备基础建议'})
+                provider_warning = {'code': 'PROVIDER_UNAVAILABLE', 'message': '推荐服务暂不可用，已按相同规则准备基础建议'}
         if result is not None:
             ids = result.get('garment_ids') if isinstance(result, dict) else None
             wanted = set(map(str, ids)) if isinstance(ids, list) else set()
             chosen = next((combo for combo in combinations if {rules.identity(i) for i in combo} == wanted and
                            len(combo) == len(ids)), None) if isinstance(ids, list) else None
             if chosen:
-                baseline['items'], source = chosen, 'model'
+                combinations, source = [chosen], 'model'
                 if isinstance(result.get('reason'), str):
-                    baseline['reason'] = result['reason'][:300]
+                    reason = result['reason'][:300]
             else:
-                baseline['warnings'].append({'code': 'PROVIDER_INVALID', 'message': '模型结果未通过核对，已使用相同规则的基础建议'})
+                provider_warning = {'code': 'PROVIDER_INVALID', 'message': '模型结果未通过核对，已使用相同规则的基础建议'}
+    # Generate warnings from the final choice, without rerunning the ranking.
+    baseline = rules.generate(state['garments'], **params, candidates=combinations)
+    if not combinations and body.backup.mode != 'none' and not any(
+            issue['code'] == 'LOCKED_UNAVAILABLE' for issue in baseline['missing']):
+        baseline['missing'] = [{'code': 'BACKUP_REVIEW_REQUIRED',
+                                'message': '请重新核对备用衣物，或移除备用后再换一套'}]
+    if provider_warning:
+        baseline['warnings'].append(provider_warning)
+    if reason:
+        baseline['reason'] = reason
     fresh = capture(db, fid, user, body, weather, lock=True)
     if fresh['input_version'] != original_version:
         fail(409, 'INPUT_CHANGED', '衣物、偏好或家庭安排已变化，请保留草稿并重新获取建议')

@@ -7,7 +7,10 @@ function getRuntime() {
     const context = createContextStore();
     const session = createSession(wx, context);
     const api=createApi(wx, session, context);
+    const outfitLocation=require('./outfit-location').createOutfitLocation(session,context);
     runtime = { context, session, api,
+      outfitLocation,
+      privacy:require('./privacy').createPrivacy(api,session),
       plans:require('./plans').createPlans(api,session,context),
       outfits:require('./outfits').createOutfits(api,session,context),
       outfitStore:require('../stores/outfit-context').createOutfitStore(session,context),

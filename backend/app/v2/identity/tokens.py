@@ -7,6 +7,7 @@ from fastapi import Depends, Header, Request
 from sqlalchemy.orm import Session
 from app.v2.core.database import get_db
 from app.v2.core.errors import fail
+from app.v2.identity.access import lock_active_user
 from app.v2.identity.models import User
 
 
@@ -31,9 +32,22 @@ def current_user(request: Request, authorization: Optional[str] = Header(None), 
         subject = payload['sub']
         if not isinstance(subject, str) or not subject.isdecimal() or not 0 < int(subject) <= 9223372036854775807:
             raise ValueError('Invalid subject')
-        user = db.get(User, int(subject))
+        if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+            # All actor writes start with User, before Family and Consent.
+            user = lock_active_user(db, int(subject))
+        else:
+            user = db.get(User, int(subject))
     except (jwt.InvalidTokenError, ValueError, TypeError):
         fail(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
-    if user is None:
+    if user is None or user.closed_at is not None:
         fail(401, 'UNAUTHORIZED', '登录已失效，请重新登录')
+    allowed = {
+        ('GET', '/v2/me'), ('PATCH', '/v2/me'), ('PUT', '/v2/me'),
+        ('GET', '/v2/privacy/status'), ('GET', '/v2/privacy/requests'),
+        ('POST', '/v2/privacy/requests'), ('POST', '/v2/privacy/consents'),
+        ('POST', '/v2/privacy/consents/revoke'),
+    }
+    if (request.method, request.url.path.rstrip('/')) not in allowed:
+        from app.v2.privacy.service import require_consent
+        require_consent(db, user, settings)
     return user

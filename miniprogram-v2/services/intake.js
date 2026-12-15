@@ -3,7 +3,27 @@ function createIntake(api,session){
  const edit=(method='GET',data)=>({method,data,editScope:true});
  const unknown=()=>Object.assign(new Error('保存结果暂时无法核实。进度已保留，请继续查询原操作。'),{code:'RESULT_UNKNOWN'});
  return {
-  list:f=>api.request(base(f),edit()),get:(f,b)=>api.request(base(f,b),edit()),
+  async list(f){
+   const batches=await api.request(base(f),edit());
+   if(!session.canEdit(f))return [];
+   // The cloud list omits empty batches and completed batches. Keep the
+   // owner's unsent photos and uncertain receipts reachable in both cases.
+   const summaries=new Map(batches.map(b=>[b.id,{
+    id:b.id,pending_candidates_count:b.pending_candidates_count,unresolved_items_count:b.unresolved_items_count
+   }]));
+   for(const id of session.names(f,'intake-local:')){
+    const photos=session.read(f,'intake-local:'+id)||[];
+    const localCount=photos.filter(p=>!p.asset_id && !p.discarded).length;
+    if(localCount)summaries.set(id,{...summaries.get(id),id,localCount});
+   }
+   for(const id of session.names(f,'intake-operation:')){
+    if(session.read(f,'intake-operation:'+id)?.operation_id){
+     summaries.set(id,{...summaries.get(id),id,pendingConfirmation:true});
+    }
+   }
+   return [...summaries.values()];
+  },
+  get:(f,b)=>api.request(base(f,b),edit()),
   create(f,child){const data={default_child_id:child};return api.request(base(f),{...edit('POST',data),idempotencyKey:session.mutationKey(f,'create-batch',data)}).then(r=>{session.completeMutation(f,'create-batch');return r;});},
   item:(f,b,data)=>api.request(base(f,b)+'/items',edit('POST',data)),
   retry:(f,b,id)=>api.request(base(f,b)+'/items/'+encodeURIComponent(id)+'/recognition',edit('POST',{})),

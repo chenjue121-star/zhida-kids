@@ -188,7 +188,7 @@ def update_candidate(db, batch, candidate, body):
     return candidate_json(db, candidate, batch)
 
 
-def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
+def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None, settings=None):
     require_item(item)
     if not item.asset_id:
         fail(422, 'IMAGE_REQUIRED', '请先上传照片，或直接手填')
@@ -199,6 +199,9 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
     attempts = db.scalar(select(func.count()).select_from(RecognitionAttempt).where(RecognitionAttempt.item_id == item.id))
     if attempts >= max_attempts:
         fail(409, 'RETRY_LIMIT', '识别次数已达上限，请继续手填')
+    from app.v2.operations.limits import reserve_recognition
+    now = now or utcnow()
+    reserved_date = reserve_recognition(db, batch.family_id, now, settings)
     # The caller rechecks current editor permission under the family lock.
     # A historical revoked error cannot prevent an explicitly restored editor
     # from resuming their own draft after that capability check.
@@ -206,8 +209,12 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
     item.status, item.error = 'queued', None
     item.version += 1
     batch.version += 1
-    db.add(RecognitionAttempt(item_id=item.id, generation=item.generation,
-        request_id=uuid4().hex, available_at=now or utcnow()))
+    attempt = RecognitionAttempt(item_id=item.id, generation=item.generation,
+        request_id=uuid4().hex, available_at=now)
+    db.add(attempt)
+    db.flush()
+    from app.v2.operations.models import RecognitionReservation
+    db.add(RecognitionReservation(attempt_id=attempt.id, reserved_date=reserved_date, charged_try=1))
     db.flush()
     return item_json(db, item, batch)
 

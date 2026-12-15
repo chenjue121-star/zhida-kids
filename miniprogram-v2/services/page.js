@@ -49,6 +49,17 @@ function definePage(definition) {
       }
       return false;
     },
+    // The first rejection is handled by run(). A later permission failure
+    // still needs to remove this family's data, even after a network error.
+    familyReads(requests) {
+      const generation=getRuntime().session.generation();
+      let failed=false;
+      return Promise.all(requests.map(request=>Promise.resolve(request).catch(error=>{
+        if(failed)this.handleAccessError(error,generation);
+        failed=true;
+        throw error;
+      })));
+    },
     async run(work, mutation = false, { background = false } = {}) {
       if (mutation && this.data.busy) return;
       const runtime = getRuntime(); const ticket = runtime.context.capture();
@@ -61,17 +72,6 @@ function definePage(definition) {
       try { return await work(valid); }
       catch (e) {
         if(this.handleAccessError(e,generation))return;
-        if (e.code === 'EDIT_ACCESS_REVOKED' && generation === runtime.session.generation() && this.familyId === e.familyId) {
-          this.setData({role:'viewer',writable:false,busy:false,loading:false,error:e.message});
-          if(this.onEditRevoked)this.onEditRevoked();
-          return;
-        }
-        if (e.code === 'FAMILY_ACCESS_REVOKED' && generation === runtime.session.generation() &&
-          e.contextEpoch === runtime.context.capture().epoch && this.familyId === e.familyId) {
-          this.setData({ ...JSON.parse(JSON.stringify(data)), loading: false, busy: false,
-            ready: false, hasCache: false, cached: false, conflict: false, accessRevoked: true, error: e.message });
-          return;
-        }
         if (!background && valid() && e.code !== 'STALE') this.setData({
           error: e.status === 409 ? '内容已发生变化。你的填写已保留，请重新加载后核对。' : e.message || '操作失败，请重试',
           conflict: e.status === 409,

@@ -26,7 +26,7 @@
       <button wx:for="{{draft.main_items}}" wx:key="id" class="piece-button" data-id="{{item.id}}" data-usage="main" bindtap="openItem">
         <view class="piece-photo">
           <image wx:if="{{item.image}}" src="{{item.image}}" mode="aspectFit"/>
-          <view wx:else class="piece-placeholder">{{item.asset_id ? '原图加载中' : '手动录入实物'}}</view>
+          <view wx:else class="piece-placeholder">{{item.asset_id ? item.imageError ? '照片暂不可用' : '加载中…' : '手动录入实物'}}</view>
           <text wx:if="{{item.fixed}}" class="pin-label">已固定</text>
         </view>
         <view class="piece-name">{{item.name || item.categoryLabel}}</view>
@@ -40,7 +40,7 @@
       </view>
     </view>
     <view wx:if="{{!draft.main_items.length && !emptySlots.length}}" class="adjust-empty">这套还没有单品，可重新生成建议，或从衣橱指定一件。</view>
-    <view class="draft-note">点单品可查看原图、替换、固定或选择本次不穿。</view>
+    <view class="draft-note">点单品可替换、固定、查看原图或选择本次不穿。</view>
     <view wx:if="{{imageMessage}}" class="draft-note">{{imageMessage}}</view>
     <view wx:if="{{reason}}" class="recommendation-note">{{reason}}</view>
     <view wx:for="{{lockedItems}}" wx:key="id" class="pin-row">
@@ -120,7 +120,7 @@
       <scroll-view wx:if="{{candidates.length}}" scroll-y class="adjust-sheet-scroll candidate-scroll" style="height: {{candidates.length > 2 ? '42vh' : candidates.length * 114 + 'px'}};">
         <button wx:for="{{candidates}}" wx:key="id" class="candidate-row {{stagedCandidate.id === item.id ? 'selected' : ''}}" data-id="{{item.id}}" bindtap="chooseCandidate" aria-label="{{(item.name || item.categoryLabel) + (stagedCandidate.id === item.id ? '，已暂选' : '，未选')}}" disabled="{{!writable || draftFrozen || draft.status === 'completed'}}">
           <image wx:if="{{item.image}}" class="candidate-photo" src="{{item.image}}" mode="aspectFit"/>
-          <view wx:else class="candidate-photo piece-placeholder">{{item.asset_id ? '原图加载中' : '手动录入实物'}}</view>
+          <view wx:else class="candidate-photo piece-placeholder">{{item.asset_id ? item.imageError ? '照片暂不可用' : '加载中…' : '手动录入实物'}}</view>
           <view class="candidate-copy"><text class="candidate-name">{{item.name || item.categoryLabel}}</text><text>{{item.fitLabel}} · {{item.stateLabel}}</text><text>{{item.categoryLabel}} · {{item.thicknessLabel}}</text><text wx:if="{{item.photoNote}}">同原图 · 查看定位</text></view>
           <view class="round-check {{stagedCandidate.id === item.id ? 'checked' : ''}}">{{stagedCandidate.id === item.id ? '✓' : ''}}</view>
         </button>
@@ -150,7 +150,7 @@
         <view class="backup-options">
           <button wx:for="{{backupChoices}}" wx:key="choiceKey" class="backup-option {{item.selected ? 'selected' : ''}} {{backupMode === 'full' ? 'full-option' : ''}}" data-id="{{item.id}}" data-key="{{item.choiceKey}}" bindtap="chooseBackup" aria-label="{{(item.name || item.categoryLabel) + '，' + item.backupUseLabel + (item.selected ? '，已暂选' : '，未选') + (backupMode === 'full' ? '，整套一起确认' : '')}}" disabled="{{!writable || draftFrozen || draft.status === 'completed'}}">
             <image wx:if="{{item.image}}" class="backup-option-photo" src="{{item.image}}" mode="aspectFit"/>
-            <view wx:else class="backup-option-photo piece-placeholder">{{item.asset_id ? '原图加载中' : '手动录入实物'}}</view>
+            <view wx:else class="backup-option-photo piece-placeholder">{{item.asset_id ? item.imageError ? '照片暂不可用' : '加载中…' : '手动录入实物'}}</view>
             <view class="backup-option-name">{{item.name || item.categoryLabel}}</view>
             <view class="piece-detail">{{item.fitLabel}} · {{item.stateLabel}}</view>
             <view class="backup-use">{{item.backupUseLabel}}</view>

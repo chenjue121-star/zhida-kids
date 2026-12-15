@@ -1,0 +1,17 @@
+# Fresh-host HTTP bootstrap only: exposes ACME challenges, never the API.
+# Replace with nginx.v2.conf.example only after a trusted certificate exists.
+log_format zhida_safe '$time_iso8601 method=$request_method status=$status duration=$request_time';
+server {
+    listen 80;
+    server_name api.zhidakids.cn;
+    server_tokens off;
+    access_log /var/log/nginx/zhida-access.log zhida_safe;
+    error_log /var/log/nginx/zhida-error.log warn;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/zhida-acme;
+        default_type text/plain;
+        try_files $uri =404;
+        access_log off;
+    }
+    location / { return 404; }
+}

@@ -24,14 +24,22 @@ test('first-child draft survives login cancellation and resumes save',async()=>{
  p.yearChange({detail:{value:'2'}});p.nicknameInput({detail:{value:'小豆'}});
  await p.start();assert.equal(p.data.loginSheet,true);
  p.closeLogin();assert.equal(p.data.loginSheet,false);
- assert.equal(h.wx.getStorageSync('v2:first-child-draft').nickname,'小豆');
+ assert.equal(h.runtime.session.firstChildDraft().nickname,'小豆');
  await p.start();const login=p.loginAndSave();
  await tick();assert.ok(h.requests[0].url.endsWith('/auth/wechat-login'));
  h.reply({token:'token',user:{id:'1',nickname:'家长'}});await tick();
+ assert.equal(h.wx.getStorageSync('v2:first-child-draft'),undefined);
+ assert.equal(h.runtime.session.firstChildDraft().nickname,'小豆');
+ assert.ok(h.requests[0].url.endsWith('/privacy/status'));
+ h.reply({version:'v1',accepted:false,guardian_accepted:false,consent_required:true});await login;
+ assert.equal(h.routes.at(-1),'/pages/privacy/privacy');
+ const save=p.saveFirst();await tick();h.reply({version:'v1',accepted:true,guardian_accepted:true,consent_required:false});await tick();
+ assert.ok(h.requests[0].url.endsWith('/me'));h.reply({families:[]});await tick();
  assert.ok(h.requests[0].url.endsWith('/onboarding/child'));
  assert.deepEqual(h.requests[0].data,{nickname:'小豆',age_months:24,styles:[]});
- h.reply({family:{id:'10'},child:{id:'20',nickname:'小豆'}},201);await login;
+ h.reply({family:{id:'10'},child:{id:'20',nickname:'小豆'}},201);await save;
  assert.equal(h.runtime.session.read('10','child'),'20');
+ assert.equal(h.runtime.session.firstChildDraft(),undefined);
  assert.equal(h.wx.getStorageSync('v2:first-child-draft'),undefined);
  assert.equal(h.routes.at(-1),'/pages/home/home');
 });
@@ -43,7 +51,7 @@ test('failed first-use login keeps the draft and shows the error inside the shee
  await p.loginAndSave();
  assert.equal(p.data.loginSheet,true);
  assert.match(p.data.loginError,/登录失败/);
- assert.equal(h.wx.getStorageSync('v2:first-child-draft').nickname,'小豆');
+ assert.equal(h.runtime.session.firstChildDraft().nickname,'小豆');
 });
 
 test('home uses authorized target day forecast and never substitutes a fake temperature',async()=>{
@@ -98,4 +106,42 @@ test('home child switch sheet selects a stable child id',()=>{
  assert.equal(h.instance.data.switchSheet,false);
  assert.equal(h.instance.data.child.id,'21');
  assert.equal(h.runtime.session.read('10','child'),'21');
+});
+
+test('returning parent who fills the welcome form opens their family without a first-child POST',async()=>{
+ const h=page('onboarding'),p=h.instance;p.onLoad();
+ p.yearChange({detail:{value:'2'}});await p.start();
+ const login=p.loginAndSave();await tick();
+ h.reply({token:'t',user:{id:'u'}});await tick();
+ h.reply({accepted:true,guardian_accepted:true});await tick();
+ assert.ok(h.requests[0].url.endsWith('/me'));
+ h.reply({families:[{id:'f'}]});await tick();
+ assert.ok(h.requests[0].url.endsWith('/families/f/children'));
+ h.reply([{id:'c'}]);await login;
+ assert.equal(h.routes.at(-1),'/pages/home/home');
+ assert.equal(h.runtime.session.read('f','child'),'c');
+ assert.equal(h.requests.length,0);assert.equal(p.data.busy,false);
+});
+
+test('failed or malformed family lookup keeps the form without attempting to create a child',async()=>{
+ for(const malformed of [true,false]){
+  const h=page('onboarding'),p=h.instance;h.runtime.session.set({token:'t',user:{id:'u'}});p.onLoad();
+  p.yearChange({detail:{value:'2'}});const save=p.saveFirst();await tick();
+  h.reply({accepted:true,guardian_accepted:true});await tick();
+  assert.ok(h.requests[0].url.endsWith('/me'));
+  if(malformed)h.reply({});else h.requests.shift().fail({});
+  await save;
+  assert.ok(p.data.error);assert.equal(h.runtime.session.firstChildDraft().yearIndex,2);
+  assert.equal(h.requests.length,0);assert.equal(h.routes.length,0);assert.equal(p.data.busy,false);
+ }
+});
+
+test('another device can finish first-child setup after the check without a second insert',async()=>{
+ const h=page('onboarding'),p=h.instance;h.runtime.session.set({token:'t',user:{id:'u'}});p.onLoad();
+ p.yearChange({detail:{value:'2'}});const save=p.saveFirst();await tick();
+ const consent={accepted:true,guardian_accepted:true};h.reply(consent);await tick();
+ assert.ok(h.requests[0].url.endsWith('/me'));h.reply({families:[]});await tick();
+ assert.ok(h.requests[0].url.endsWith('/onboarding/child'));h.reply({error:{code:'CHILD_EXISTS'}},409);await tick();
+ h.reply(consent);await tick();h.reply({families:[{id:'f'}]});await tick();h.reply([{id:'c'}]);await save;
+ assert.equal(h.routes.at(-1),'/pages/home/home');assert.equal(h.requests.length,0);
 });

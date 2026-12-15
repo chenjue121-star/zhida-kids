@@ -1,0 +1,12 @@
+# PREPARATION ONLY: no installation or enablement is performed by this file.
+[Unit]
+Description=Run Zhida local aggregate checks every 30 seconds
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=30s
+AccuracySec=1s
+Unit=zhida-v2-monitor.service
+
+[Install]
+WantedBy=timers.target

@@ -1,4 +1,6 @@
-from sqlalchemy import select
+from collections import defaultdict
+
+from sqlalchemy import func, select
 from app.v2.core.clock import utcnow
 from app.v2.core.errors import DomainError, fail
 from app.v2.families.access import check_version
@@ -34,27 +36,46 @@ def owners_json(db, garment, lock=False):
 
 
 def garment_json(db, garment, lock=False):
-    owners = owners_json(db, garment, lock=lock)
-    history = {}
-    last_owners = []
-    history_query = select(ClothingRemoval).where(ClothingRemoval.clothing_id == garment.id).order_by(ClothingRemoval.id)
-    relations_query = select(ChildClothing, Child).join(Child, Child.id == ChildClothing.child_id).where(
-        ChildClothing.clothing_id == garment.id).order_by(Child.id)
-    if lock:
-        history_query = history_query.with_for_update().execution_options(populate_existing=True)
-        relations_query = relations_query.with_for_update().execution_options(populate_existing=True)
-    for removal in db.scalars(history_query):
+    return garments_json(db, [garment], lock=lock)[0]
+
+
+def garments_json(db, garments, lock=False):
+    """Load family-scoped owner and history rows in batches, preserving input order."""
+    result = []
+    for start in range(0, len(garments), 500):
+        batch = garments[start:start + 500]
+        ids = [g.id for g in batch]
+        relations_query = select(ChildClothing, Child).join(Child, Child.id == ChildClothing.child_id).where(
+            ChildClothing.clothing_id.in_(ids), Child.family_id == batch[0].family_id
+        ).order_by(ChildClothing.clothing_id, Child.id)
+        history_query = select(ClothingRemoval).where(ClothingRemoval.clothing_id.in_(ids)).order_by(
+            ClothingRemoval.clothing_id, ClothingRemoval.id)
+        if lock:
+            relations_query = relations_query.with_for_update().execution_options(populate_existing=True)
+            history_query = history_query.with_for_update().execution_options(populate_existing=True)
+        relations, removals = defaultdict(list), defaultdict(list)
+        for relation, child in db.execute(relations_query):
+            relations[relation.clothing_id].append((relation, child))
+        for removal in db.scalars(history_query):
+            removals[removal.clothing_id].append(removal)
+        result.extend(_garment_json(g, relations[g.id], removals[g.id]) for g in batch)
+    return result
+
+
+def _garment_json(garment, relations, removals):
+    # A transfer or removal ends a relation; even former users retain their row.
+    active_children = {str(child.id) for _, child in relations if child.archived_at is None}
+    owners, history, last_owners = [], {}, []
+    for removal in removals:
         last_owners = []
         for owner in removal.owners:
-            child_query = select(Child).where(Child.id == int(owner['child_id']))
-            if lock:
-                child_query = child_query.with_for_update().execution_options(populate_existing=True)
-            child = db.scalar(child_query)
-            history[owner['child_id']] = {**owner, 'archived': child is None or child.archived_at is not None}
+            history[owner['child_id']] = {**owner, 'archived': owner['child_id'] not in active_children}
             last_owners.append(history[owner['child_id']])
-    for relation, child in db.execute(relations_query):
+    for relation, child in relations:
         if relation.ended_at is not None or child.archived_at is not None:
             history[str(child.id)] = owner_json(child, relation.fit)
+        else:
+            owners.append(owner_json(child, relation.fit))
     return {'id': str(garment.id), 'version': garment.version, 'name': garment.name,
             'category': garment.category, 'colors': garment.colors, 'pattern': garment.pattern,
             'thickness': garment.thickness, 'state': garment.state,
@@ -130,7 +151,9 @@ def archive(db, garment, user, expected_version, now=None):
     if garment.archived_at is not None:
         return garment_json(db, garment, lock=True)
     check_version(garment.version, expected_version)
-    moment = now or utcnow()
+    # MySQL DATETIME stores whole seconds. Truncate before building the receipt
+    # so a later read cannot round the removal into the next second or day.
+    moment = (now or utcnow()).replace(microsecond=0)
     # Include archived children in the immutable last-use snapshot.
     snapshot = [owner_json(child, relation.fit) for relation, child in db.execute(
         select(ChildClothing, Child).join(Child, Child.id == ChildClothing.child_id).where(
@@ -164,36 +187,53 @@ def list_garments(db, family_id, *, child_id=None, category=None, state=None, fi
     if history_child_id is not None:
         if db.scalar(select(Child.id).where(Child.id == history_child_id, Child.family_id == family_id)) is None:
             fail(404, 'NOT_FOUND', '历史孩子不属于当前家庭')
-    query = select(Clothing).where(Clothing.family_id == family_id)
-    query = query.where(Clothing.archived_at.is_not(None) if archived else Clothing.archived_at.is_(None))
-    all_items = [garment_json(db, g) for g in db.scalars(query.order_by(Clothing.id))]
-    filtered = []
-    for item in all_items:
-        owners = item['owners']
-        relevant = [o for o in owners if child_id is None or o['child_id'] == str(child_id)]
-        if child_id is not None and not relevant:
-            continue
-        if category is not None and item['category'] != category:
-            continue
-        if state is not None and item['state'] != state:
-            continue
-        if fit is not None and not any(o['fit'] == fit for o in relevant):
-            continue
-        if shared is not None and (len(owners) > 1) != shared:
-            continue
-        if history_child_id is not None and not any(o['child_id'] == str(history_child_id) for o in item['last_owners']):
-            continue
-        filtered.append(item)
-    after = [g for g in filtered if cursor is None or int(g['id']) > cursor]
-    page = after[:limit]
-    result = {'items': page, 'total': len(filtered), 'family_total': len(all_items),
-              'next_cursor': page[-1]['id'] if len(after) > limit else None}
+    scope = [Clothing.family_id == family_id,
+             Clothing.archived_at.is_not(None) if archived else Clothing.archived_at.is_(None)]
+    family_total = db.scalar(select(func.count(Clothing.id)).where(*scope))
+    filters = []
+    if category is not None:
+        filters.append(Clothing.category == category)
+    if state is not None:
+        filters.append(Clothing.state == state)
+    owners = select(ChildClothing.clothing_id).join(Child, Child.id == ChildClothing.child_id).where(
+        Child.family_id == family_id, Child.archived_at.is_(None), ChildClothing.ended_at.is_(None))
+    if shared is not None:
+        shared_ids = owners.group_by(ChildClothing.clothing_id).having(func.count() > 1)
+        filters.append(Clothing.id.in_(shared_ids) if shared else Clothing.id.not_in(shared_ids))
+    if child_id is not None or fit is not None:
+        if child_id is not None:
+            owners = owners.where(ChildClothing.child_id == child_id)
+        if fit is not None:
+            owners = owners.where(ChildClothing.fit == fit)
+        filters.append(Clothing.id.in_(owners))
+
+    # The history menu spans all pages and filters. Only the last removal per
+    # garment matters here; keep its snapshot nickname and live archive status.
+    history = {}
+    if archived or history_child_id is not None:
+        latest = select(func.max(ClothingRemoval.id)).join(
+            Clothing, Clothing.id == ClothingRemoval.clothing_id).where(*scope).group_by(ClothingRemoval.clothing_id)
+        snapshots = select(ClothingRemoval).where(ClothingRemoval.id.in_(latest)).order_by(ClothingRemoval.clothing_id)
+        active = set(db.scalars(select(Child.id).where(Child.family_id == family_id, Child.archived_at.is_(None))))
+        matches = []
+        for row in db.scalars(snapshots):
+            for owner in row.owners:
+                key = owner['child_id']
+                history[key] = {'id': key, 'nickname': owner['nickname'], 'archived': int(key) not in active}
+                if history_child_id == int(key):
+                    matches.append(row.clothing_id)
+        if history_child_id is not None:
+            filters.append(Clothing.id.in_(matches))
+
+    total = db.scalar(select(func.count(Clothing.id)).where(*scope, *filters)) if filters else family_total
+    query = select(Clothing).where(*scope, *filters)
+    if cursor is not None:
+        query = query.where(Clothing.id > cursor)
+    rows = db.scalars(query.order_by(Clothing.id).limit(limit + 1)).all()
+    page = garments_json(db, rows[:limit])
+    result = {'items': page, 'total': total, 'family_total': family_total,
+              'next_cursor': page[-1]['id'] if len(rows) > limit else None}
     if archived:
-        history = {}
-        for item in all_items:
-            for owner in item['last_owners']:
-                history[owner['child_id']] = {'id': owner['child_id'], 'nickname': owner['nickname'],
-                                              'archived': owner['archived']}
         result['history_children'] = [history[key] for key in sorted(history, key=int)]
     return result
 

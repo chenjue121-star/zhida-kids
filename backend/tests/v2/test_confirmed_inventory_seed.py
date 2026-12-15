@@ -296,7 +296,8 @@ def test_unconfirmed_images_are_accessible_only_to_the_creator_editor(source, ta
     asset = db.scalar(select(MediaAsset).order_by(MediaAsset.id))
     from types import SimpleNamespace
     from app.v2.media.router import content
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=storage)))
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(storage=storage,
+        settings=SimpleNamespace(env='test', privacy_enforce=False))))
     response = content(ids['family_id'], asset.id, request, db.get(User, ids['user_id']), db)
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'private, no-store'

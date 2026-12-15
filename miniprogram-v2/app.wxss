@@ -15,9 +15,9 @@ input { height: 46px; }
 .picker::after { content: ""; position: absolute; right: 13px; top: 17px; width: 7px; height: 7px; border-right: 1.5px solid #536780; border-bottom: 1.5px solid #536780; transform: rotate(45deg); }
 button { margin: 0; border-radius: 8px; font-size: 15px; font-weight: 650; min-height: 47px; padding: 10px 16px; line-height: 1.5; white-space: normal; word-break: break-all; letter-spacing: 0; background: #eef7eb; color: #206d3b; }
 button::after { border: 0; }
-button.primary { background: #267a42; color: #fff; box-shadow: 0 4px 10px rgba(34, 119, 59, .12); }
+button.primary { background: #267a42; color: #fff; box-shadow: none; }
 button.danger { background: #fff; color: #c53c38; border: 1px solid #edc6c4; }
-button.link { background: transparent; color: #277d42; padding-left: 0; padding-right: 0; text-align: left; box-shadow: none; }
+button.link { background: transparent; color: #236d3a; padding-left: 0; padding-right: 0; text-align: left; box-shadow: none; }
 button[disabled] { background: #e9eeeb; color: #53645b; box-shadow: none; }
 button.button-hover { opacity: .82; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 16px; }
@@ -25,15 +25,15 @@ button.button-hover { opacity: .82; }
 .row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .row > .grow { flex: 1; min-width: 0; }
 .name { font-size: 17px; font-weight: 700; word-break: break-all; }
-.meta { color: #60758a; font-size: 13px; overflow-wrap: anywhere; }
+.meta { color: #54697d; font-size: 13px; overflow-wrap: anywhere; }
 .badge { color: #257641; background: #e7f5e9; padding: 4px 9px; font-size: 12px; border-radius: 20px; display: inline-block; flex-shrink: 0; }
 .item { background: #fff; padding: 17px; border: 1px solid #dfe7ec; border-radius: 10px; margin-bottom: 12px; min-width: 0; }
 .item.selected { border-color: #2e8a4b; background: #f2f9f0; }
-.empty { padding: 24px 0; color: #60758a; }
+.empty { padding: 24px 0; color: #54697d; }
 .notice > button { width: 100%; margin-top: 12px; }
 .notice { background: #ecf6fc; color: #35536c; padding: 13px 14px; border-radius: 9px; margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
 .error { background: #fff0ef; color: #9b2929; }
-.loading { min-height: 46px; display: flex; align-items: center; color: #60758a; }
+.loading { min-height: 46px; display: flex; align-items: center; color: #54697d; }
 .choice { display: flex; align-items: center; gap: 10px; padding: 12px 0; min-height: 46px; border-bottom: 1px solid #e5eaf0; }
 .choice > text { flex: 1; min-width: 0; }
 .style-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -46,3 +46,32 @@ button.button-hover { opacity: .82; }
 .login-brand { font-size: 29px; font-weight: 750; margin: 24px 0 6px; }
 .login-mark { width: 45px; height: 5px; background: #2e8a4b; margin-top: 30px; }
 @media (max-width: 340px) { .page { padding-left: 16px; padding-right: 16px; } .style-grid { gap: 8px; } }
+
+/* The same four destinations on each primary screen, plan and review. */
+.main-tabs {
+  display:flex; position:fixed; left:0; right:0; bottom:0; z-index:9;
+  height:calc(56px + env(safe-area-inset-bottom)); padding-bottom:env(safe-area-inset-bottom);
+  background:#fff; border-top:1px solid #e0e8e3;
+}
+.main-tabs button {
+  display:flex; flex:1; align-items:center; justify-content:center; flex-direction:column;
+  min-width:0; min-height:54px; gap:2px; margin:0; padding:3px 0; border-radius:0;
+  color:#54697d; background:#fff; font-size:12px; font-weight:500; line-height:1.35;
+}
+.main-tabs button.active {color:#206d3b; font-weight:700}
+.main-tabs .tab-glyph {width:23px;height:23px;background:no-repeat center/contain}
+button.button-hover {opacity:.76}
+button[disabled] {box-shadow:none}
+.name,.title,.notice,.meta,.c-name,.c-note,.c-error,.d-summary {overflow-wrap:anywhere}
+.actions button,.c-actions button,.c-footer button {min-width:0}
+@media (min-width: 641px) {
+  .main-tabs,.c-footer,.b-fixed,.c-sheet,.d-sheet,.switch-sheet {max-width:640px;margin-left:auto;margin-right:auto}
+}
+.main-tabs .glyph-home{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6a3 3 0 1 1 5 2.2C12.6 9 12 9.6 12 11L3 17a1.1 1.1 0 0 0 .6 2h16.8a1.1 1.1 0 0 0 .6-2l-9-6' fill='none' stroke='%2354697d' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .active .glyph-home{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6a3 3 0 1 1 5 2.2C12.6 9 12 9.6 12 11L3 17a1.1 1.1 0 0 0 .6 2h16.8a1.1 1.1 0 0 0 .6-2l-9-6' fill='none' stroke='%23206d3b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .glyph-wardrobe{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 3h14a1 1 0 0 1 1 1v15H4V4a1 1 0 0 1 1-1zM12 3v16M9 10v2M15 10v2M6 19v2M18 19v2' fill='none' stroke='%2354697d' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .active .glyph-wardrobe{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 3h14a1 1 0 0 1 1 1v15H4V4a1 1 0 0 1 1-1zM12 3v16M9 10v2M15 10v2M6 19v2M18 19v2' fill='none' stroke='%23206d3b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .glyph-calendar{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 3v4M16 3v4M3 10h18M8 14h1M12 14h1M16 14h.1M8 17h1M12 17h1' fill='none' stroke='%2354697d' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .active .glyph-calendar{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 5h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3zM8 3v4M16 3v4M3 10h18M8 14h1M12 14h1M16 14h.1M8 17h1M12 17h1' fill='none' stroke='%23206d3b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .glyph-my{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0' fill='none' stroke='%2354697d' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.main-tabs .active .glyph-my{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0' fill='none' stroke='%23206d3b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}

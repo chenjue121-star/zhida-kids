@@ -75,3 +75,12 @@ backend/eval/recognition/.cache/
 backend/.env.v2
 backend/var/private-media/
 miniprogram-v2/project.private.config.json
+
+# Local restore rehearsal credentials/data and downloaded test runtimes
+/output/jr-*/
+/output/runtime-*/
+
+# Downloaded age runtimes used only for local/offsite backup operations
+/output/server-onboarding/2026-10-17-operations-readiness/crypto-preparation/artifacts/
+/output/server-onboarding/2026-10-17-operations-readiness/crypto-preparation/darwin-arm64/
+/output/server-onboarding/2026-10-17-operations-readiness/crypto-preparation/linux-amd64/

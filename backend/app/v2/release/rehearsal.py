@@ -16,13 +16,14 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
 from app.v2.core.config import V2Settings
+from app.v2.core.schema import SCHEMA_REVISION
 from app.v2.main import create_app
 from app.v2.outfits.models import OutfitPlan
 from app.v2.release.legacy import import_legacy
 from app.v2.release.models import LegacySourceRecord
 
 ROOT = Path(__file__).resolve().parents[3]
-HEAD = '0005_personalization_calendar'
+HEAD = SCHEMA_REVISION
 
 
 def _fresh_directory(path):

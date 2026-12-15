@@ -1,0 +1,204 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const {storage}=require('./helpers');
+
+function page(name,{loggedIn=true}={}) {
+  const root=path.resolve(__dirname,'..');
+  for(const key of Object.keys(require.cache)) {
+    if(key.startsWith(root+'/services/') || key.startsWith(root+'/pages/'))delete require.cache[key];
+  }
+  const routes=[],platform=storage(),navigate=o=>routes.push(o.url);
+  Object.assign(platform,{navigateTo:navigate,redirectTo:navigate,reLaunch:navigate,
+    showToast(){},showModal:o=>o.success({confirm:true}),login:o=>o.success({code:'mock'})});
+  global.wx=platform;
+  let definition;
+  global.Page=d=>definition=d;
+  require('../pages/'+name+'/'+name);
+  delete global.Page;
+  const p={...definition,data:structuredClone(definition.data),setData(patch){
+    for(const [key,value] of Object.entries(patch)) {
+      const parts=key.split('.');
+      let obj=this.data;
+      for(const part of parts.slice(0,-1))obj=obj[part];
+      obj[parts.at(-1)]=value;
+    }
+  }};
+  const rt=require('../services/runtime').getRuntime();
+  if(loggedIn)rt.session.set({token:'synthetic',user:{id:'u'}});
+  rt.privacy.status=async()=>({accepted:true,guardian_accepted:true});
+  return {rt,p,platform,routes};
+}
+const event=data=>({currentTarget:{dataset:data}});
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('renewed consent opens an existing family even when entry updates the context epoch',async()=>{
+  const {p,rt,routes}=page('privacy');
+  p.onLoad({mode:'consent'});
+  p.setData({ready:true,policy:{ready:true,version:'v2'},accepted:true,guardian:true});
+  rt.privacy.accept=async()=>{};
+  rt.api.request=async url=>url==='/me'?{families:[{id:'f'}]}:[{id:'c'}];
+  await p.accept();
+  assert.deepEqual(routes,['/pages/home/home']);
+  assert.deepEqual(rt.context.capture().current,{familyId:'f',childId:'c'});
+});
+
+test('late entry does not restore a family or redirect over a page opened during loading',async()=>{
+  const {p,rt,routes}=page('onboarding');
+  let finish;
+  rt.api.request=async url=>url==='/me'?{families:[{id:'old'}]}:new Promise(r=>finish=r);
+  p.onLoad();
+  const opening=p.onShow();
+  await tick();
+  p.onHide();
+  finish([{id:'old-child'}]);
+  await opening;
+  assert.deepEqual(routes,[]);
+  assert.equal(rt.session.read('_','family'),undefined);
+  assert.equal(rt.context.capture().current,null);
+});
+
+test('returning parents can open login without creating a new child and cannot submit during resume',async()=>{
+  const {p,rt,routes}=page('onboarding',{loggedIn:false});
+  p.onLoad();p.onShow();
+  p.openLogin();
+  assert.deepEqual(routes,['/pages/login/login']);
+  assert.equal(rt.session.firstChildDraft(),undefined);
+  p.setData({loading:true,yearIndex:2,monthIndex:0});
+  await p.start();
+  assert.equal(p.data.loginSheet,false);
+});
+
+test('login can retry a failed account lookup without another WeChat login',async()=>{
+  const {p,rt,routes,platform}=page('login',{loggedIn:false});
+  let logins=0,reads=0;
+  platform.login=o=>{logins++;o.success({code:'mock'});};
+  rt.api.request=async url=>{
+    if(url==='/auth/wechat-login')return {token:'t',user:{id:'u'}};
+    if(url==='/me' && !reads++)throw new Error('重试');
+    return {families:[]};
+  };
+  p.onShow();await p.login();
+  assert.equal(p.data.busy,false);
+  assert.match(p.data.error,/重试/);
+  await p.login();
+  assert.equal(logins,1);
+  assert.equal(routes.at(-1),'/pages/onboarding/onboarding');
+});
+
+test('privacy applications keep feedback text separate and a failed history read does not block consent',async()=>{
+  const {p,rt}=page('privacy');
+  p.onLoad({kind:'feedback'});
+  rt.privacy.policy=async()=>({version:'v1',ready:true});
+  rt.privacy.status=async()=>({accepted:false,guardian_accepted:false});
+  rt.privacy.requests=async()=>{throw new Error('历史记录暂时不可用');};
+  await p.onShow();
+  assert.equal(p.data.ready,true);
+  assert.equal(p.data.consentRequired,true);
+  assert.match(p.data.historyError,/历史记录/);
+  p.reasonInput({detail:{value:'相册上传缓慢'}});
+  p.requestKind(event({kind:'account_deletion'}));assert.equal(p.data.reason,'');
+  p.requestKind(event({kind:'feedback'}));assert.equal(p.data.reason,'相册上传缓慢');
+});
+
+test('after generating an invitation, changing permission requires revoking it first',async()=>{
+  const {p,rt}=page('family-detail');
+  p.familyId='f';p.setData({role:'admin',ready:true,family:{name:'测试家庭'}});
+  rt.api.request=async()=>({token:'demo',invitation_id:'i',expires_at:'2030-01-01T16:00:00Z'});
+  await p.createInvitation();
+  p.inviteRole({detail:{value:'1'}});
+  assert.equal(p.data.inviteRole,0);
+  assert.match(p.onShareAppMessage().path,/token=demo/);
+  p.setData({role:'viewer'});
+  assert.doesNotMatch(p.onShareAppMessage().path,/token=/);
+});
+
+test('leaving a family clears only its files, permissions and scoped drafts',async()=>{
+  const {p,rt,platform}=page('family-detail');
+  const removed=[];
+  platform.removeSavedFile=({filePath})=>removed.push(filePath);
+  rt.session.write('_','family','f');rt.context.select({familyId:'f'});
+  rt.session.capability('f','editor');
+  rt.session.write('f','intake-local:1',[{id:'local'}]);
+  rt.session.write('f','media-files',['test-path']);
+  rt.session.write('other','children',[{id:'other-child'}]);
+  p.familyId='f';p.setData({ready:true,role:'editor'});
+  rt.api.request=async()=>({});
+  p.leave();await p.confirmAction();
+  assert.equal(rt.session.canEdit('f'),false);
+  assert.equal(rt.session.read('f','intake-local:1'),undefined);
+  assert.deepEqual(removed,['test-path']);
+  assert.deepEqual(rt.session.read('other','children'),[{id:'other-child'}]);
+});
+
+test('a replaced invitation cannot be silently accepted via an earlier preview',async()=>{
+  const {p,rt}=page('invitation');
+  p.onLoad({token:'first'});let accepts=0;
+  rt.api.request=async url=>{
+    if(url.endsWith('/accept'))accepts++;
+    return {family_name:'家庭一',role:'viewer'};
+  };
+  await p.reload();
+  rt.session.pending('second');
+  await p.accept();
+  assert.equal(accepts,0);
+  assert.equal(rt.session.pending(),'second');
+});
+
+test('switching preference tabs without edits shows the latest version and requests member preview just once',async()=>{
+  const {p,rt}=page('preferences');
+  p.familyId='f';p.childId='c';
+  const settings={...p.data.form,mode:'designated_member',designated_member_id:'m'};
+  let previews=0;
+  rt.api.request=async url=>{
+    if(url.endsWith('/members'))return [{id:'m',role:'editor',user_id:'u',status:'active'}];
+    if(url.endsWith('/settings') || url.endsWith('/preference-settings'))return settings;
+    if(url.endsWith('/members/m'))previews++;
+    return {styles:['sporty'],version:2};
+  };
+  p._styleDrafts={};p.setData({profiles:{family:{styles:[],version:1},me:{styles:[],version:1}}});
+  p.tab(event({tab:'me'}));
+  await p.refreshVersions();
+  p.tab(event({tab:'family'}));
+  assert.deepEqual(p.data.selectedStyles,['sporty']);
+  assert.equal(previews,1);
+});
+
+test('switching from age to birthday takes effect before submit and can be undone',()=>{
+  const {p}=page('child-edit');
+  p.ageYear({detail:{value:'3'}});
+  p.birthday({detail:{value:'2023-05-01'}});
+  assert.equal(p.data.hasBirthday,true);
+  assert.equal(p.data.form.birthday,'2023-05-01');
+  p.clearBirthday();
+  assert.equal(p.data.hasBirthday,false);
+  assert.equal(p.data.form.birthday,'');
+  assert.equal(p.data.ageLabel,'3岁0个月');
+});
+
+test('an invitation already accepted elsewhere is retired without a false role conflict',async()=>{
+  const {p,rt}=page('family-detail');
+  p.familyId='f';p.setData({role:'admin',ready:true,invitation:{invitation_id:'i'}});
+  rt.api.request=async()=>{throw Object.assign(new Error('已接受'),{code:'INVITATION_USED',status:409});};
+  await p.revoke();
+  assert.equal(p.data.invitation,null);
+  assert.equal(p.data.conflict,false);
+  assert.match(p.data.invitationNote,/加入/);
+});
+
+test('a stale preferred family cannot hide a child in another accessible family',async()=>{
+  const {rt}=page('login');
+  rt.session.write('_','family','removed');
+  rt.api.request=async url=>url==='/me'?{families:[{id:'empty'},{id:'active'}]}:url.includes('/active/')?[{id:'c'}]:[];
+  const {resolveEntry}=require('../services/entry');
+  assert.equal(await resolveEntry(rt),'home');
+  assert.deepEqual(rt.context.capture().current,{familyId:'active',childId:'c'});
+});
+
+test('privacy history and invitations interpret server UTC consistently',()=>{
+  const {localTime}=require('../services/account-time');
+  const timestamp='2026-10-29T16:40:03.002112';
+  assert.match(localTime(timestamp),/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(localTime(timestamp),localTime(timestamp+'Z'));
+  assert.equal(localTime(timestamp),localTime('2026-10-30T00:40:03.002+08:00'));
+});
