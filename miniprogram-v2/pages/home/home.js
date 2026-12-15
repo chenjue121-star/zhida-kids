@@ -54,7 +54,7 @@ Page(definePage({
     this.setData({dailyLoading:true,error:'',imageMessage:'',weatherMessage:'正在获取天气…'});
     const place=v.location(fid,cid);
     if(!place.city && place.lat===undefined){try{const loc=await locate();if(!current())return;rt.outfitLocation.remember(fid,cid,{lat:loc.latitude,lon:loc.longitude});}catch(e){if(!current())return;rt.outfitLocation.clear();}}
-    try{const result=await v.refreshContext(this,{dateMode:this.data.mode,basisOverride:this._criteriaBasis});if(!current())return;
+    try{const result=await v.refreshContext(this,{dateMode:this.data.mode,basisOverride:this._criteriaBasis,restartCancelled:true});if(!current())return;
       const saved=rt.session.read(fid,'outfit-view:'+cid+':'+result.target_date),plan=(result.plans||[]).find(p=>p.id===saved) || (result.plans||[])[0];
       this.setData({selectedPlan:plan||null,viewSelected:!!plan,locationLabel:v.location().city || (v.location().lat!==undefined ? '当前位置' : result.weather && result.weather.city || this.data.family && this.data.family.city || '家庭所在地'),weatherMessage:result.weather && result.weather.status==='known'?'':'天气未知，请按实际情况选衣。',warnings:[],missing:[],unknownResult:!!rt.outfits.pending(fid,result.target_date,cid)});this.planSummaries();
       if(plan && !this._criteriaChanged){const current=rt.outfitStore.get();this.setData({resumeAvailable:!!(current && current.dirty && current.status!=='completed')});this.showPlan(plan);return;}
@@ -62,11 +62,6 @@ Page(definePage({
         // Viewers only see arrangements that a family member has selected.
         this.setData({draft:null,viewSelected:false,selectedPlan:null,reason:'',resumeAvailable:false});
         return;
-      }
-      // A cancelled selection is history. Never resurrect its completed action as a live draft.
-      const restored=rt.outfitStore.get();
-      if(!plan && restored && restored.status==='completed' && !this.data.unknownResult){
-        rt.outfitStore.startAfterCancellation();
       }
       this.setData({viewSelected:false,selectedPlan:null});
       v.sync(this);

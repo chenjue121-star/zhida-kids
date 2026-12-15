@@ -37,7 +37,8 @@ Page(definePage({
   save() {
     if (this.data.role!=='admin' || !this.data.ready || this.data.conflict) return;
     return this.run(async valid=>{
-      const family=await getRuntime().api.request(this.path(),{method:'PUT',data:{...this.data.form,expected_version:this.data.family.version}});
+      const form=this.data.form;
+      const family=await getRuntime().api.request(this.path(),{method:'PUT',data:{...form,city:form.city.trim() || null,expected_version:this.data.family.version}});
       if(valid()) {this.setData({family,form:{name:family.name,city:family.city || '',timezone:family.timezone}});wx.showToast({title:'已保存',icon:'success'});}
     },true);
   },

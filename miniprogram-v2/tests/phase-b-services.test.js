@@ -72,3 +72,54 @@ test('a single-operation query never turns into a write when its pending receipt
  const {session}=setup();session.capability('f','editor');const calls=[];const api={request:async(path,o={})=>{calls.push({path,o});throw new Error('must not request a new write');}};
  const wardrobe=require('../services/wardrobe').createWardrobe(api,session);const result=await wardrobe.queryAction('f','g','archive');assert.equal(result.status,'not_pending');assert.equal(calls.length,0);
 });
+
+test('a pending restore receipt cannot be returned as success for a different owner',async()=>{
+ const {session}=setup();
+ session.capability('f','editor');
+ const first={expected_version:1,owners:[{child_id:'a',fit:'fit'}]};
+ const calls=[];
+ const api={request:async(path,opts)=>{
+  calls.push(path);
+  if(opts.method==='POST')throw Object.assign(new Error('timeout'),{code:'NETWORK'});
+  return {status:'completed',results:[{status:'success',garment:{id:'g',owners:first.owners}}]};
+ }};
+ const wardrobe=require('../services/wardrobe').createWardrobe(api,session);
+ await assert.rejects(wardrobe.action('f','g','restore',first),{code:'RESULT_UNKNOWN'});
+ const original=session.read('f','wardrobe-action:restore:g');
+ await assert.rejects(wardrobe.action('f','g','restore',{...first,owners:[{child_id:'b',fit:'fit'}]}),{code:'RESULT_UNKNOWN'});
+ assert.equal(calls.length,1);
+ assert.deepEqual(session.read('f','wardrobe-action:restore:g'),original);
+ assert.deepEqual((await wardrobe.action('f','g','restore',first)).owners,first.owners);
+ assert.equal(calls[1],'/families/f/wardrobe-operations/'+original.operation_id);
+});
+
+test('a late NOT_EXECUTED receipt for restore A cannot clear pending restore B',async()=>{
+ const {session}=setup();
+ session.capability('f','editor');
+ let delayed;
+ const notExecuted={status:'completed',results:[{status:'failed',error:{code:'NOT_EXECUTED',message:'未执行'}}]};
+ const api={request:async(path,opts)=>{
+  if(path.endsWith('/resolve') || opts.method==='GET')return notExecuted;
+  if(opts.data.owners[0].child_id==='a')return new Promise((_,reject)=>{delayed=reject;});
+  throw Object.assign(new Error('timeout'),{code:'NETWORK'});
+ }};
+ const wardrobe=require('../services/wardrobe').createWardrobe(api,session);
+ const restore=id=>wardrobe.action('f','g','restore',{expected_version:1,owners:[{child_id:id,fit:'fit'}]});
+ const original=restore('a');
+ await wardrobe.resolveAction('f','g','restore');
+ await assert.rejects(restore('b'),{code:'RESULT_UNKNOWN'});
+ const pending=session.read('f','wardrobe-action:restore:g');
+ delayed(Object.assign(new Error('not executed'),{code:'OPERATION_NOT_EXECUTED'}));
+ await assert.rejects(original,{code:'NOT_EXECUTED'});
+ assert.deepEqual(session.read('f','wardrobe-action:restore:g'),pending);
+});
+
+test('restore recovery refuses a completed receipt with a different operation id',async()=>{
+ const {session}=setup();
+ session.capability('f','editor');
+ const api={request:async()=>({status:'completed',operation_id:'other',results:[{status:'success',garment:{id:'g'}}]})};
+ const wardrobe=require('../services/wardrobe').createWardrobe(api,session);
+ session.write('f','wardrobe-action:restore:g',{operation_id:'original'});
+ await assert.rejects(wardrobe.queryAction('f','g','restore'),{code:'RESULT_UNKNOWN'});
+ assert.equal(session.read('f','wardrobe-action:restore:g').operation_id,'original');
+});

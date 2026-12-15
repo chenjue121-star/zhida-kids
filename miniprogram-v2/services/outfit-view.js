@@ -70,7 +70,7 @@ async function images(page){
 }
 async function preview(page,e){const id=e.currentTarget.dataset.id,d=page.data.draft;const i=[...(d && d.main_items || []),...(d && d.backup && d.backup.items || [])].find(x=>itemId(x)===String(id));if(i && i.asset_id)return page.run(()=>getRuntime().media.preview(page.familyId,i.asset_id));}
 function ticket(page,{draft=true}={}){const rt=getRuntime(),generation=rt.session.generation(),access=rt.session.capability(page.familyId).epoch,context=rt.context.capture(),load=page._load||0,d=rt.outfitStore.get();return ()=>page._visible!==false && load===(page._load||0) && generation===rt.session.generation() && access===rt.session.capability(page.familyId).epoch && rt.context.isCurrent(context) && (!draft || !d || (()=>{const n=rt.outfitStore.get();return n && n.draft_id===d.draft_id && n.revision===d.revision;})());}
-async function refreshContext(page,{open=true,dateMode,basisOverride,valid=()=>true}={}){
+async function refreshContext(page,{open=true,dateMode,basisOverride,restartCancelled=false,valid=()=>true}={}){
  const rt=getRuntime(),fid=page.familyId,cid=rt.session.read(fid,'child');if(!cid)return null;
  const epoch=page._contextRequest=(page._contextRequest||0)+1,load=page._load||0,daily=page._outfitEpoch,initialDate=page.data.targetDate,initialMode=page.data.mode,generation=rt.session.generation(),ctx=rt.context.capture();
  const current=()=>valid() && page._visible!==false && epoch===page._contextRequest && load===(page._load||0) && daily===page._outfitEpoch && initialDate===page.data.targetDate && initialMode===page.data.mode && generation===rt.session.generation() && rt.context.isCurrent(ctx);
@@ -82,12 +82,15 @@ async function refreshContext(page,{open=true,dateMode,basisOverride,valid=()=>t
  let result=await rt.outfits.context(fid,query);assertCurrent();rt.session.capability(fid,result.role);
  if(open && rt.session.canEdit(fid)){
   let restored=rt.outfitStore.open(fid,cid,result.target_date,{...basis,preference_subject:result.preference_subject});
-  if(basisOverride && restored.status==='completed'){
-   const selected=(result.plans||[]).find(p=>p.id===restored.completed_plan_id);
-   if(!selected)throw new Error('这份草稿已经选定，请从首页明确修改或新增一套。');
-   restored=rt.outfitStore.beginEdit(selected,true);
+  const plans=result.plans||[];
+  if(restored.status==='completed' && (basisOverride || (restartCancelled && !plans.length))){
+   // Reconcile the newly opened preference before changing its scene or requesting a recommendation.
+   const selected=plans.find(p=>p.id===restored.completed_plan_id);
+   if(!rt.outfits.pending(fid,result.target_date,cid)){
+    restored=selected?rt.outfitStore.beginEdit(selected,true):rt.outfitStore.startAfterCancellation();
+   }
   }
-  if(basisOverride && restored.scene!==basisOverride.scene)restored=rt.outfitStore.patch({scene:basisOverride.scene});
+  if(basisOverride && restored.status!=='completed' && restored.scene!==basisOverride.scene)restored=rt.outfitStore.patch({scene:basisOverride.scene});
   const restoredBasis={scene:restored.scene,preference_mode:restored.preference_mode,designated_member_id:restored.designated_member_id};
   if(JSON.stringify([basis.scene,basis.preference_mode,basis.designated_member_id || null])!==JSON.stringify([restoredBasis.scene,restoredBasis.preference_mode,restoredBasis.designated_member_id || null])){
    result=await rt.outfits.context(fid,{child_id:cid,target_date:result.target_date,...restoredBasis,...location(fid,cid)});assertCurrent();rt.session.capability(fid,result.role);

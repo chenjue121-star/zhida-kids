@@ -5,6 +5,14 @@ const {needsConsent}=require('../../services/privacy');
 const {resolveEntry}=require('../../services/entry');
 const labels={account_deletion:'账号注销申请',child_deletion:'儿童资料删除申请',feedback:'帮助与反馈'};
 const statusLabels={pending:'待处理',approved:'已审核，待执行',processing:'处理中',completed:'已处理',rejected:'未通过'};
+function requestSlot(session,kind,family,child){
+  const operation='privacy-request:'+kind;
+  if(kind!=='child_deletion')return ['_',operation];
+  // Older clients kept one pending child request per account. Only its owner can finish it.
+  const previous=session.pendingMutation('_',operation)?.payload;
+  if(previous && previous.family_id===family && previous.child_id===child)return ['_',operation];
+  return [family,operation+':'+child];
+}
 Page(definePage({
   data:{policy:null,status:null,loggedIn:false,consentRequired:false,accepted:false,guardian:false,role:null,child:null,
     errorArea:'',requestKind:'feedback',policyOpen:true,historyError:'',reason:'',requests:[],requestMessage:'',requestFrozen:false,platformPrivacyAvailable:false},
@@ -20,11 +28,17 @@ Page(definePage({
     if(this._withdrawal && this.resumeWithdrawal())return;
     const owner=(session.user() && session.user().id || 'public')+':'+(session.read('_','family') || '_');
     if(this._owner && this._owner!==owner){
-      this._requestAttempt=null;this._requestOperation=null;this._reasons={};
+      this._requestAttempt=null;this._reasons={};
       this.setData({errorArea:'',requestKind:'feedback',policyOpen:true});
       this.setData({reason:'',requestFrozen:false,requestMessage:'',accepted:false,guardian:false,role:null,child:null,requests:[]});
     }
     this._owner=owner;return this.reload();
+  },
+  onUnload(){
+    this.onHide();
+    this._unloaded=true;
+    // Native back removes the instance, so there will be no onShow to finish navigation.
+    if(this._withdrawal && !this._withdrawal.pending)this.resumeWithdrawal();
   },
   reload(){this.setData({ready:false,errorArea:'',policy:null,status:null,child:null,role:null,requests:[]});return this.run(async valid=>{
     const rt=getRuntime(),loggedIn=!!rt.session.token();
@@ -49,6 +63,7 @@ Page(definePage({
     this.setData({policy,status,loggedIn,consentRequired,ready:true,role,child,historyError,
       policyOpen:!loggedIn || consentRequired || this.data.policyOpen,
       requests:this.requestViews(requests),accepted:false,guardian:false});
+    this.restoreRequest();
   });},
   togglePolicy(){if(this.data.loggedIn && !this.data.consentRequired)this.setData({policyOpen:!this.data.policyOpen});},
   requestViews(items){return items.map(item=>({...item,
@@ -60,7 +75,17 @@ Page(definePage({
     if(!getRuntime().session.token())throw new Error('请先登录，再确认资料处理政策');
     if(!this.data.accepted)throw new Error('请主动勾选同意隐私政策');
     if(!this.data.guardian)throw new Error('请独立确认你是孩子的监护人或已获得监护人授权');
-    const rt=getRuntime();await rt.privacy.accept(this.data.policy.version,true);if(!valid())return;
+    const rt=getRuntime();
+    try{await rt.privacy.accept(this.data.policy.version,true);}
+    catch(e){
+      if(e.code!=='PRIVACY_VERSION_CHANGED')throw e;
+      if(!valid())return;
+      this.setData({accepted:false,guardian:false});
+      await this.reload();
+      if(valid() && this.data.ready && this.data.consentRequired)this.setData({errorArea:'consent',error:e.message});
+      return;
+    }
+    if(!valid())return;
     await resolveEntry(rt,{current:valid,open:target=>wx.reLaunch({url:'/pages/'+target+'/'+target})});
   },true);},
   refuse(){if(this.data.busy)return;const rt=getRuntime();
@@ -78,7 +103,7 @@ Page(definePage({
     const signedOut=this._withdrawal.signedOut===login;
     this._withdrawal=null;
     if(signedOut)wx.reLaunch({url:'/pages/onboarding/onboarding'});
-    else this.setData({busy:false});
+    else if(!this._unloaded)this.setData({busy:false});
     return signedOut;
   },
   async revoke(){if(this.data.busy || !getRuntime().session.token())return;
@@ -96,7 +121,15 @@ Page(definePage({
       withdrawal.signedOut=session.loginGeneration();
     },true);
     withdrawal.pending=false;
-    if(this._visible!==false && this._withdrawal===withdrawal)this.resumeWithdrawal();
+    if((this._visible!==false || this._unloaded) && this._withdrawal===withdrawal)this.resumeWithdrawal();
+  },
+  restoreRequest(){
+    const session=getRuntime().session,kind=this.data.requestKind;
+    const authorized=kind!=='child_deletion' || (this.data.role==='admin' && this.data.child);
+    const pending=authorized && session.pendingMutation(...requestSlot(session,kind,this.familyId,this.childId));
+    this._requestAttempt=pending?{...pending.payload,client_id:pending.value}:null;
+    if(pending)this.setData({requestFrozen:true,reason:pending.payload.reason});
+    else if(this.data.requestFrozen || !authorized)this.setData({requestFrozen:false,reason:''});
   },
   requestKind(e){if(this.data.busy || this.data.requestFrozen)return;const kind=e.currentTarget.dataset.kind;
     if(!labels[kind])return;
@@ -104,28 +137,34 @@ Page(definePage({
     if(kind===this.data.requestKind)return;
     this._reasons[this.data.requestKind]=this.data.reason;
     this.setData({requestKind:kind,reason:this._reasons[kind] || '',error:'',requestMessage:''});
+    this.restoreRequest();
   },
   reasonInput(e){if(!this.data.requestFrozen && !this.data.busy)this.setData({reason:e.detail.value});},
   submitRequest(){if(this.data.busy)return;this.setData({errorArea:'request'});return this.run(async valid=>{
     if(!this.data.ready || !getRuntime().session.token())throw new Error('请先登录，再提交申请或反馈');
     const kind=this._requestAttempt?this._requestAttempt.kind:this.data.requestKind;
     if(kind==='child_deletion' && (this.data.role!=='admin' || !this.data.child))throw new Error('只有家庭管理员可以提交孩子资料删除申请');
-    const rt=getRuntime();
+    const rt=getRuntime(),slot=requestSlot(rt.session,kind,this.familyId,this.childId);
     if(!this._requestAttempt){
       const payload={kind,reason:this.data.reason.trim()};
       if(kind==='feedback' && !payload.reason)throw new Error('请填写遇到的问题或意见');
       if(kind==='child_deletion'){payload.family_id=this.familyId;payload.child_id=this.childId;}
-      this._requestOperation='privacy-request:'+kind;
-      this._requestAttempt={...payload,client_id:rt.session.mutationKey('_',this._requestOperation,payload)};
+      this._requestAttempt={...payload,client_id:rt.session.mutationKey(...slot,payload)};
     }
     this.setData({requestFrozen:true});
     try{
       const result=await rt.privacy.request(this._requestAttempt);if(!valid())return;
-      rt.session.completeMutation('_',this._requestOperation);this._requestAttempt=null;
+      rt.session.completeMutation(...slot);this._requestAttempt=null;
       delete this._reasons[kind];
       this.setData({requestFrozen:false,reason:'',requestMessage:kind==='feedback'?'反馈已收到，可在下方查看处理进度。':result.message || '申请已登记，处理进度见下方。',
         requests:this.requestViews([result,...this.data.requests.filter(item=>item.id!==result.id)])});
-    }catch(e){if(valid() && e.code!=='NETWORK' && e.code!=='STALE' && !(e.status>=500)){this._requestAttempt=null;this.setData({requestFrozen:false});}throw e;}
+    }catch(e){
+      if(valid() && e.code!=='NETWORK' && e.code!=='STALE' && !(e.status>=500)){
+        rt.session.completeMutation(...slot);
+        this._requestAttempt=null;this.setData({requestFrozen:false});
+      }
+      throw e;
+    }
   },true);},
   openPlatformPrivacy(){this.setData({errorArea:''});if(typeof wx.openPrivacyContract!=='function')return this.setData({error:'当前微信版本不支持查看平台隐私指引，请更新微信；应用政策可在上方查阅。'});
     wx.openPrivacyContract({fail:()=>{if(this._visible!==false)this.setData({error:'微信隐私指引暂时无法打开，请重试'});}});

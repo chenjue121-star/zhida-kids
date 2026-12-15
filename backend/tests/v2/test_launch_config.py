@@ -99,3 +99,18 @@ def test_weather_host_must_have_real_hostname_and_no_embedded_credentials(host):
 def test_model_url_must_have_real_hostname(field):
     with pytest.raises(ValidationError):
         production(**{field: 'https://'})
+
+
+def test_policy_version_can_be_accepted_exactly_as_published(client, login, auth):
+    from app.v2.release.checks import configuration_report
+
+    settings = production(privacy_policy_version=' 2026-12-15 ')
+    assert configuration_report(settings)['status'] == 'ready'
+    client.app.state.settings = settings
+    headers = auth(login('policy-reader'))
+    version = client.get('/v2/privacy/policy').json()['version']
+    accepted = client.post('/v2/privacy/consents', headers=headers,
+                           json={'version': version, 'accepted': True, 'guardian': True})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()['version'] == version == '2026-12-15'
+    assert client.get('/v2/families', headers=headers).status_code == 200

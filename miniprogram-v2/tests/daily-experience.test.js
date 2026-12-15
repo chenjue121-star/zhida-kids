@@ -286,3 +286,68 @@ test('archiving a sibling keeps the current child selected',async()=>{
   await page.confirmArchive();
   assert.equal(rt.session.read('f','child'),'c');
 });
+
+test('returning to family preferences after a cross-date cancellation starts a fresh editable recommendation',async()=>{
+  const {page,rt,today,context}=setup('home');
+  const tomorrow='2027-01-01',requests=[];
+  const mode=mode=>page.mode({currentTarget:{dataset:{mode}}});
+  const switchPreference=async index=>{
+    page.criteria();
+    assert.equal(page.data.criteriaSheet,true);
+    page.preference({detail:{value:index}});
+    await page.applyCriteria();
+  };
+  let plan;
+  rt.api.request=async(path,options={})=>{
+    if(path.endsWith('/plans')){
+      plan={...options.data,id:'p',version:1,status:'selected',preference_subject:context.preference_subject};
+      return {status:'completed',operation_id:options.data.operation_id,plan};
+    }
+    if(path.endsWith('/plans/p/cancel')){
+      plan={...plan,version:2,status:'cancelled'};
+      return {status:'completed',operation_id:options.data.operation_id,plan};
+    }
+    if(path.endsWith('/members'))return [{user_id:'u',role:'editor',status:'active'}];
+    if(path.endsWith('/children'))return [context.child];
+    return {id:'f'};
+  };
+  rt.outfits.context=async(f,q)=>{
+    const target_date=q.target_date || (q.date_mode==='tomorrow'?tomorrow:today);
+    return {...context,target_date,plans:plan && plan.status==='selected' && plan.target_date===target_date?[plan]:[],
+      preference_subject:q.preference_mode==='family'?context.preference_subject:{mode:'current_member',owner_key:'member:u'}};
+  };
+  rt.outfits.recommend=async(f,q)=>{
+    requests.push(q);
+    return {items:[{id:'item'+requests.length,version:1}]};
+  };
+  await page.loadWeather();
+  const original=rt.outfitStore.get();
+  const receipt=await rt.outfits.save('f',rt.outfitStore.payload());
+  rt.outfitStore.completeSelection(receipt.plan,original.draft_id);
+  await page.loadWeather();
+  assert.equal(page.data.selectedPlan.id,plan.id);
+  await mode('tomorrow');
+  await switchPreference(1);
+  assert.equal(page.data.draft.preference_mode,'current_member');
+  const otherDay=rt.outfitStore.get();
+  page.onHide();
+  await rt.plans.cancel('f',plan.id,plan.version);
+  assert.equal(plan.status,'cancelled');
+  await page.onShow();
+  await new Promise(resolve=>setImmediate(resolve));
+  await mode('today');
+  assert.equal(page.data.draft.preference_mode,'current_member');
+  await switchPreference(0);
+  assert.equal(page.data.error,'');
+  const replacement=rt.outfitStore.get();
+  assert.notEqual(replacement.draft_id,original.draft_id);
+  assert.notEqual(replacement.action_id,original.action_id);
+  assert.equal(replacement.draft_id,page.data.draft.draft_id);
+  assert.equal(replacement.target_date,today);
+  assert.equal(replacement.preference_mode,'family');
+  assert.equal(requests.at(-1).draft_id,replacement.draft_id);
+  await page.changeOutfit();
+  assert.deepEqual(requests.at(-1).exclude_combination,[replacement.main_items[0].id]);
+  assert.equal(page.data.draft.main_items[0].id,'item'+requests.length);
+  assert.deepEqual(rt.outfitStore.open('f','c',tomorrow,otherDay),otherDay);
+});

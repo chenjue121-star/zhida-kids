@@ -44,6 +44,8 @@ def first_child(body: FirstChild, request: Request, user=Depends(current_user),
         .execution_options(populate_existing=True))
     if member is None:
         fail(409, 'FAMILY_ACCESS_REVOKED', '个人空间已不可访问，请联系家庭管理员')
+    if member.role not in ('admin', 'editor'):
+        fail(403, 'FORBIDDEN', '当前成员无此操作权限')
     require_current_consent(db, user, request.app.state.settings, guardian=True)
 
     def create():

@@ -196,10 +196,20 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None, settings=
         fail(409, 'RECOGNITION_UNCERTAIN', '上次识别结果尚未确定，请手填，不能重复调用')
     if item.status in ('queued', 'running'):
         return item_json(db, item, batch)
+    from app.v2.operations.limits import configured, reserve_recognition
+    settings = configured(db, settings)
+    if getattr(settings, 'recognition_provider', None) == 'disabled':
+        if retry:
+            fail(503, 'RECOGNITION_UNCONFIGURED', '衣物识别尚未配置，可以继续手动填写')
+        # The uploaded asset is ready for manual entry even without a worker.
+        item.status, item.error = 'manual', None
+        item.version += 1
+        batch.version += 1
+        db.flush()
+        return item_json(db, item, batch)
     attempts = db.scalar(select(func.count()).select_from(RecognitionAttempt).where(RecognitionAttempt.item_id == item.id))
     if attempts >= max_attempts:
         fail(409, 'RETRY_LIMIT', '识别次数已达上限，请继续手填')
-    from app.v2.operations.limits import reserve_recognition
     now = now or utcnow()
     reserved_date = reserve_recognition(db, batch.family_id, now, settings)
     # The caller rechecks current editor permission under the family lock.

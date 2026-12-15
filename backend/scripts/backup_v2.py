@@ -6,6 +6,7 @@ backup requires the operator to pause API, worker and maintenance writes first.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -22,7 +23,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dotenv import dotenv_values
+from sqlalchemy import create_engine
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.v2.core.schema import SCHEMA_REVISION
 from app.v2.release.rehearsal import database_fingerprint
@@ -214,6 +217,40 @@ def _mysql_dump(url, output, mysqldump, timeout):
             raise ValueError('MySQL dump failed; check client/server compatibility and backup privileges privately')
 
 
+_ASSET_QUERY = 'SELECT object_key, sha256 FROM media_assets'
+
+
+def _check_media(rows, files):
+    # Compare only against the validated bundle inventory. Never open a path
+    # supplied by a database row. Unreferenced files are still backed up.
+    for key, digest in rows:
+        entry = files.get('media/' + key) if isinstance(key, str) else None
+        if entry is None or entry['sha256'] != digest:
+            raise ValueError('Referenced media missing or hash mismatch')
+
+
+def _check_sqlite_media(snapshot, files):
+    with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as db:
+        # SQLite snapshots predating the wardrobe migration have no assets.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'media_assets' COLLATE NOCASE").fetchone():
+            _check_media(db.execute(_ASSET_QUERY), files)
+
+
+def _check_mysql_media(url, files, timeout):
+    # All writers must stay paused through this read. Use the same source as
+    # mysqldump without executing the SQL dump or reconnecting during staging.
+    engine = create_engine(url.set(drivername='mysql+pymysql'),
+                           connect_args={'connect_timeout': min(timeout, 30), 'read_timeout': timeout})
+    try:
+        with engine.connect() as db:
+            with db.execution_options(stream_results=True).exec_driver_sql(_ASSET_QUERY) as rows:
+                _check_media(rows, files)
+    except SQLAlchemyError:
+        raise ValueError('Could not verify MySQL media references') from None
+    finally:
+        engine.dispose()
+
+
 def backup(env_file, output_dir, *, writes_paused=False, mysqldump='mysqldump', timeout=3600):
     if writes_paused is not True:
         raise ValueError('Database, media, worker and maintenance writes must be paused; declare --writes-paused')
@@ -237,9 +274,13 @@ def backup(env_file, output_dir, *, writes_paused=False, mysqldump='mysqldump', 
             fingerprint = database_fingerprint(source_path)
             with _new_file(bundle / database_name):
                 pass
-            with sqlite3.connect(source_path.as_uri() + '?mode=ro', uri=True) as source:
-                with sqlite3.connect(bundle / database_name) as destination:
+            with closing(sqlite3.connect(source_path.as_uri() + '?mode=ro', uri=True)) as source:
+                with closing(sqlite3.connect(bundle / database_name)) as destination:
                     source.backup(destination)
+                    # A WAL source also copies its journal mode. Make only the
+                    # snapshot standalone before hashing and reopening it.
+                    if destination.execute('PRAGMA journal_mode=DELETE').fetchone() != ('delete',):
+                        raise ValueError('Could not finalize standalone SQLite backup')
             if database_fingerprint(source_path) != fingerprint or database_fingerprint(bundle / database_name) != fingerprint:
                 raise ValueError('Database changed during backup; pause all writes and retry with a fresh directory')
         else:
@@ -254,6 +295,8 @@ def backup(env_file, output_dir, *, writes_paused=False, mysqldump='mysqldump', 
         files = {}
         for relative, (path, _) in _inventory(bundle).items():
             files[relative] = {'sha256': _hash(path), 'bytes': path.stat().st_size}
+        if engine == 'mysql':
+            _check_mysql_media(url, files, timeout)
         manifest = {'format_version': 1, 'engine': engine,
                     'created_at': datetime.now(timezone.utc).isoformat(), 'writes_paused_declared': True,
                     'application_schema_expected': SCHEMA_REVISION, 'database_fingerprint': fingerprint, 'files': files}
@@ -312,8 +355,10 @@ def verify(bundle_dir):
         for filename in files:
             if stat.S_IMODE((Path(directory) / filename).stat().st_mode) != 0o600:
                 raise ValueError('Backup file permissions must be 0600')
-    if manifest['engine'] == 'sqlite' and database_fingerprint(bundle / database_name) != manifest['database_fingerprint']:
-        raise ValueError('SQLite integrity/fingerprint verification failed')
+    if manifest['engine'] == 'sqlite':
+        if database_fingerprint(bundle / database_name) != manifest['database_fingerprint']:
+            raise ValueError('SQLite integrity/fingerprint verification failed')
+        _check_sqlite_media(bundle / database_name, manifest['files'])
     return manifest
 
 

@@ -150,6 +150,12 @@ function createSession(storage, context) {
       storage.setStorageSync(k, { signature, value });
       return value;
     },
+    pendingMutation(family, operation) {
+      const record = this.read(family, 'mutation:' + operation);
+      if (!record || !record.value || typeof record.signature !== 'string') return null;
+      try { return { payload: JSON.parse(record.signature), value: record.value }; }
+      catch (_) { return null; }
+    },
     completeMutation(family, operation) { storage.removeStorageSync(key(family, 'mutation:' + operation)); }
   };
 }

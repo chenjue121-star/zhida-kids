@@ -91,7 +91,8 @@ class V2Settings(BaseSettings):
         # Preserve controls so normalization cannot turn malformed disclosure fields into valid ones.
         self.privacy_operator = self.privacy_operator.strip(' ')
         self.privacy_contact_email = self.privacy_contact_email.strip(' ')
-        if not self.privacy_policy_version.strip() or len(self.privacy_policy_version) > 40:
+        self.privacy_policy_version = self.privacy_policy_version.strip()
+        if not self.privacy_policy_version or len(self.privacy_policy_version) > 40:
             raise ValueError('Privacy policy version must be between 1 and 40 characters')
         if any(value <= 0 for value in (self.family_recognition_daily_limit,
             self.family_pending_recognition_limit, self.family_storage_max_bytes,

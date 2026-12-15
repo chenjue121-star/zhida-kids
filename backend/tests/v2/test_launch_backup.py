@@ -1,5 +1,7 @@
 """Synthetic local fixtures only; MySQL dump execution is replaced by a spy."""
+from contextlib import closing
 from pathlib import Path
+import hashlib
 import json
 import os
 import sqlite3
@@ -32,6 +34,21 @@ def synthetic(tmp_path):
     return db_path, media, env
 
 
+@pytest.fixture
+def referenced_photo(synthetic):
+    db_path, media, _ = synthetic
+    content = b'private synthetic photo'
+    digest = hashlib.sha256(content).hexdigest()
+    key = f'families/1/{digest[:2]}/{digest}.jpg'
+    with sqlite3.connect(db_path) as db:
+        db.execute('CREATE TABLE media_assets (object_key TEXT NOT NULL, sha256 TEXT NOT NULL)')
+        db.execute('INSERT INTO media_assets VALUES (?, ?)', (key, digest))
+    photo = media / key
+    photo.parent.mkdir()
+    photo.write_bytes(content)
+    return photo
+
+
 def test_synthetic_sqlite_bundle_private_hash_verified_and_stage_does_not_overwrite(tmp_path, synthetic):
     module = backup_module()
     db, media, env = synthetic
@@ -55,10 +72,28 @@ def test_synthetic_sqlite_bundle_private_hash_verified_and_stage_does_not_overwr
     assert db.exists() and media.exists() and env.exists()
 
 
-def test_mysql_uses_private_defaults_file_and_no_credential_argv(tmp_path, synthetic, monkeypatch):
+def simulate_mysql_source(module, monkeypatch, synthetic, dump=None):
+    # Use the same SELECT against a real local database while keeping tests offline.
+    import sqlalchemy
+    db_path, media, env = synthetic
+    env.write_text('V2_DATABASE_URL=mysql+pymysql://synthetic-user:SUPER_SECRET@127.0.0.1:3306/zhida_kids_v2_fixture\n'
+                   f'V2_PRIVATE_STORAGE_DIR={media}\n', encoding='utf-8')
+
+    def synthetic_dump(args, **kwargs):
+        kwargs['stdout'].write(b'-- synthetic dump\n')
+        return subprocess.CompletedProcess(args, 0, stderr=b'')
+
+    def connect(url, **kwargs):
+        assert url.database == 'zhida_kids_v2_fixture'
+        return sqlalchemy.create_engine(f'sqlite:///{db_path}')
+
+    monkeypatch.setattr(module, 'create_engine', connect, raising=False)
+    monkeypatch.setattr(module.subprocess, 'run', dump or synthetic_dump)
+
+
+def test_mysql_uses_private_defaults_file_and_no_credential_argv(tmp_path, synthetic, referenced_photo, monkeypatch):
     module = backup_module()
-    _, media, env = synthetic
-    env.write_text(f'V2_DATABASE_URL=mysql+pymysql://synthetic-user:SUPER_SECRET@127.0.0.1:3306/zhida_kids_v2_fixture\nV2_PRIVATE_STORAGE_DIR={media}\n', encoding='utf-8')
+    _, _, env = synthetic
     calls = []
     private_files = []
     def dump(args, **kwargs):
@@ -75,13 +110,15 @@ def test_mysql_uses_private_defaults_file_and_no_credential_argv(tmp_path, synth
         assert kwargs.get('shell', False) is False
         kwargs['stdout'].write(b'-- Synthetic SQL fixture, no real MySQL connection\n')
         return subprocess.CompletedProcess(args, 0, stderr=b'')
-    monkeypatch.setattr(module.subprocess, 'run', dump)
+    simulate_mysql_source(module, monkeypatch, synthetic, dump)
     bundle = tmp_path / 'mysql-backup'
     manifest = module.backup(env, bundle, writes_paused=True)
     assert manifest['engine'] == 'mysql' and 'database.sql' in manifest['files']
     assert len(calls) == 1 and all(not file.exists() for file in private_files)
     assert 'SUPER_SECRET' not in (bundle / 'manifest.json').read_text()
     assert 'synthetic-user' not in (bundle / 'manifest.json').read_text()
+    monkeypatch.setattr(module, 'create_engine', lambda *a, **kw: pytest.fail('Verify and staging must be offline'),
+                        raising=False)
     assert module.verify(bundle) == manifest
     staged = tmp_path / 'mysql-stage'
     module.restore_stage(bundle, staged)
@@ -210,3 +247,72 @@ def test_unreadable_media_subtree_fails_instead_of_silently_skipping(tmp_path, s
     with pytest.raises(ValueError, match='enumerat'):
         module.backup(env, output, writes_paused=True)
     assert not output.exists()
+
+
+@pytest.mark.parametrize('engine', ['sqlite', 'mysql'])
+@pytest.mark.parametrize('damage', ['empty_mount', 'wrong_contents'])
+def test_backup_refuses_missing_or_corrupt_referenced_photo(
+        tmp_path, synthetic, referenced_photo, engine, damage, monkeypatch):
+    module = backup_module()
+    _, media, env = synthetic
+    if engine == 'mysql':
+        simulate_mysql_source(module, monkeypatch, synthetic)
+    if damage == 'empty_mount':
+        media.rename(tmp_path / 'unmounted-volume')
+        media.mkdir()
+    else:
+        referenced_photo.write_bytes(b'changed synthetic photo')
+    bundle = tmp_path / 'backup'
+    with pytest.raises(ValueError, match='media'):
+        module.backup(env, bundle, writes_paused=True)
+    assert not bundle.exists()
+
+
+def test_mysql_unreadable_asset_table_refuses_backup_without_exposing_credentials(
+        tmp_path, synthetic, monkeypatch, capsys):
+    module = backup_module()
+    _, _, env = synthetic
+    simulate_mysql_source(module, monkeypatch, synthetic)
+    bundle = tmp_path / 'missing-table'
+    assert module.main(['backup', '--env-file', str(env), '--output-dir', str(bundle), '--writes-paused']) == 2
+    printed = capsys.readouterr()
+    assert 'SECRET' not in printed.out + printed.err
+    assert not bundle.exists()
+
+
+def test_sqlite_verify_and_stage_check_database_references_even_if_file_inventory_matches(
+        tmp_path, synthetic, referenced_photo):
+    module = backup_module()
+    _, media, env = synthetic
+    bundle, stage = tmp_path / 'backup', tmp_path / 'stage'
+    manifest = module.backup(env, bundle, writes_paused=True)
+    relative = 'media/' + referenced_photo.relative_to(media).as_posix()
+    (bundle / relative).unlink()
+    del manifest['files'][relative]
+    (bundle / 'manifest.json').write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='media'):
+        module.verify(bundle)
+    with pytest.raises(ValueError, match='media'):
+        module.restore_stage(bundle, stage)
+    assert not stage.exists()
+
+
+def test_sqlite_wal_backup_contains_committed_rows_without_sidecars(tmp_path, synthetic):
+    module = backup_module()
+    db_path, _, env = synthetic
+    bundle, stage = tmp_path / 'backup', tmp_path / 'stage'
+    with closing(sqlite3.connect(db_path)) as writer:
+        assert writer.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+        writer.execute('PRAGMA wal_autocheckpoint=0')
+        writer.execute("INSERT INTO synthetic(value) VALUES ('committed to WAL')")
+        writer.commit()
+        assert Path(str(db_path) + '-wal').stat().st_size > 0
+        assert module.main(['backup', '--env-file', str(env), '--output-dir', str(bundle), '--writes-paused']) == 0
+        assert writer.execute('PRAGMA journal_mode').fetchone() == ('wal',)
+    assert module.main(['verify', '--bundle-dir', str(bundle)]) == 0
+    assert module.main(['restore-stage', '--bundle-dir', str(bundle), '--output-dir', str(stage)]) == 0
+    with closing(sqlite3.connect(stage / 'database.sqlite')) as db:
+        assert db.execute('SELECT value FROM synthetic ORDER BY id DESC LIMIT 1').fetchone() == ('committed to WAL',)
+    for directory in (bundle, stage):
+        assert not list(directory.glob('database.sqlite-*'))
+        assert set(module.verify(directory)['files']) == {'database.sqlite', 'media/families/1/synthetic.jpg'}

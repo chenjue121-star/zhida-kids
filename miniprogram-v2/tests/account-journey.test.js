@@ -16,18 +16,18 @@ function page(name,{loggedIn=true}={}) {
   global.Page=d=>definition=d;
   require('../pages/'+name+'/'+name);
   delete global.Page;
-  const p={...definition,data:structuredClone(definition.data),setData(patch){
+  const newPage=()=>({...definition,data:structuredClone(definition.data),setData(patch){
     for(const [key,value] of Object.entries(patch)) {
       const parts=key.split('.');
       let obj=this.data;
       for(const part of parts.slice(0,-1))obj=obj[part];
       obj[parts.at(-1)]=value;
     }
-  }};
+  }});
   const rt=require('../services/runtime').getRuntime();
   if(loggedIn)rt.session.set({token:'synthetic',user:{id:'u'}});
   rt.privacy.status=async()=>({accepted:true,guardian_accepted:true});
-  return {rt,p,platform,routes};
+  return {rt,p:newPage(),newPage,platform,routes};
 }
 const event=data=>({currentTarget:{dataset:data}});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -314,4 +314,174 @@ test('one platform file cleanup error cannot prevent withdrawal from clearing th
   assert.ok(!platform.getStorageInfoSync().keys.some(k=>k.startsWith('v2:u:')));
   assert.deepEqual(attempts,['/saved/first','/saved/second']);
   assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('native back during withdrawal relaunches onboarding after the privacy page is unloaded',async()=>{
+  const {p,rt,platform,routes}=page('privacy');
+  rt.session.write('f','children',[{id:'child'}]);
+  let request;
+  platform.request=options=>request=options;
+  const withdrawing=p.revoke();
+  await tick();
+  p.onUnload();
+  assert.equal(rt.session.token(),'synthetic');
+  assert.deepEqual(routes,[]);
+  request.success({statusCode:200,data:{accepted:false}});
+  await withdrawing;
+  assert.equal(rt.session.token(),undefined);
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('unloading after a hidden withdrawal success cannot leave the prior page visible',async()=>{
+  const {p,rt,routes}=page('privacy');
+  rt.privacy.revoke=async()=>({accepted:false});
+  const withdrawing=p.revoke();
+  p.onHide();
+  await withdrawing;
+  assert.deepEqual(routes,[]);
+  p.onUnload();
+  assert.deepEqual(routes,['/pages/onboarding/onboarding']);
+});
+
+test('an unloaded page cannot redirect a replacement login after a late withdrawal',async()=>{
+  const {p,rt,routes}=page('privacy');
+  let finish;
+  rt.privacy.revoke=()=>new Promise(resolve=>finish=resolve);
+  const withdrawing=p.revoke();
+  await tick();
+  p.onUnload();
+  rt.session.set({token:'new-login',user:{id:'u'}});
+  finish({accepted:false});
+  await withdrawing;
+  assert.equal(rt.session.token(),'new-login');
+  assert.deepEqual(routes,[]);
+});
+
+function deletionPages() {
+  const {rt,newPage}=page('privacy');
+  rt.privacy.policy=async()=>({version:'current',ready:true});
+  rt.privacy.requests=async()=>[];
+  rt.api.request=async path=>path.endsWith('/members')?
+    [{user_id:'u',role:'admin',status:'active'}]:{id:path.split('/').at(-1)};
+  const open=async(child,{family='f',kind='child_deletion'}={})=>{
+    rt.session.write('_','family',family);
+    const p=newPage();
+    p.onLoad({child,family,kind});
+    await p.onShow();
+    assert.equal(p.data.ready,true);
+    return p;
+  };
+  return {rt,open};
+}
+
+test('unconfirmed child deletion retains its original payload across requests for other children and families',async()=>{
+  const {rt,open}=deletionPages();
+  const bodies=[];
+  rt.privacy.request=async data=>{
+    bodies.push(structuredClone(data));
+    if(bodies.length===1)throw Object.assign(new Error('超时'),{code:'NETWORK'});
+    return {id:'receipt',kind:data.kind,status:'pending',created_at:'now'};
+  };
+  const a=await open('a');
+  a.reasonInput({detail:{value:'孩子 A 资料'}});
+  await a.submitRequest();
+  assert.equal(a.data.requestFrozen,true);
+  a.onUnload();
+  for(const [child,family] of [['b','f'],['a','other']]){
+    const other=await open(child,{family});
+    assert.equal(other.data.requestFrozen,false);
+    assert.equal(other.data.reason,'');
+    await other.submitRequest();
+    other.onUnload();
+  }
+  const retry=await open('a');
+  assert.equal(retry.data.requestFrozen,true);
+  assert.equal(retry.data.reason,'孩子 A 资料');
+  retry.reasonInput({detail:{value:'变更内容'}});
+  await retry.submitRequest();
+  assert.deepEqual(bodies[3],bodies[0]);
+  assert.equal(new Set(bodies.map(item=>item.client_id)).size,3);
+  assert.equal(retry.data.requestFrozen,false);
+  assert.equal((await open('a')).data.requestFrozen,false);
+});
+
+test('switching to child deletion restores pending content only for an authorized admin',async()=>{
+  const {rt,open}=deletionPages();
+  const a=await open('a');
+  rt.privacy.request=async()=>{throw Object.assign(new Error('超时'),{status:503});};
+  a.reasonInput({detail:{value:'原说明'}});
+  await a.submitRequest();
+  a.onUnload();
+  const retry=await open('a',{kind:'feedback'});
+  assert.equal(retry.data.reason,'');
+  retry.requestKind(event({kind:'child_deletion'}));
+  assert.equal(retry.data.requestFrozen,true);
+  assert.equal(retry.data.reason,'原说明');
+  retry.onHide();
+  rt.api.request=async()=>[{user_id:'u',role:'viewer',status:'active'}];
+  await retry.onShow();
+  assert.equal(retry.data.reason,'');
+  assert.equal(retry.data.requestFrozen,false);
+});
+
+test('a policy version conflict refetches the policy and requires both confirmations again',async()=>{
+  const {p,rt,routes}=page('privacy');
+  let version='v1',accepted=false;
+  const submitted=[];
+  rt.session.pending('invite');
+  rt.privacy.policy=async()=>({version,ready:true});
+  rt.privacy.status=async()=>({accepted,guardian_accepted:accepted});
+  rt.privacy.requests=async()=>[];
+  rt.privacy.accept=async value=>{
+    submitted.push(value);
+    if(value!==version)throw Object.assign(new Error('隐私政策已更新，请重新阅读并同意'),{code:'PRIVACY_VERSION_CHANGED',status:409});
+    accepted=true;
+  };
+  p.onLoad({mode:'consent'});
+  await p.onShow();
+  p.setData({accepted:true,guardian:true});
+  version='v2';
+  await p.accept();
+  assert.equal(p.data.policy.version,'v2');
+  assert.equal(p.data.accepted,false);
+  assert.equal(p.data.guardian,false);
+  assert.match(p.data.error,/政策已更新/);
+  assert.deepEqual(routes,[]);
+  p.agreement({detail:{value:['accepted']}});
+  await p.accept();
+  assert.deepEqual(submitted,['v1']);
+  p.guardianCheck({detail:{value:['guardian']}});
+  await p.accept();
+  assert.deepEqual(submitted,['v1','v2']);
+  assert.deepEqual(routes,['/pages/invitation/invitation']);
+});
+
+test('failed reload after a policy change exposes the existing reload control',async()=>{
+  const {p,rt}=page('privacy');
+  p.onLoad({mode:'consent'});
+  p.setData({ready:true,policy:{version:'old',ready:true},accepted:true,guardian:true});
+  rt.privacy.accept=async()=>{throw Object.assign(new Error('政策已更新'),{code:'PRIVACY_VERSION_CHANGED',status:409});};
+  rt.privacy.policy=async()=>{throw new Error('暂时离线');};
+  await p.accept();
+  assert.equal(p.data.ready,false);
+  assert.equal(p.data.busy,false);
+  assert.equal(p.data.errorArea,'');
+  assert.match(p.data.error,/离线/);
+  assert.equal(p.data.accepted,false);
+  assert.equal(p.data.guardian,false);
+});
+
+test('a deletion started before per-child keys were introduced can only resume for its original target',async()=>{
+  const {rt,open}=deletionPages();
+  const payload={kind:'child_deletion',reason:'旧申请',family_id:'f',child_id:'a'};
+  const original=rt.session.mutationKey('_','privacy-request:child_deletion',payload);
+  assert.equal((await open('b')).data.requestFrozen,false);
+  const a=await open('a');
+  assert.equal(a.data.requestFrozen,true);
+  let sent;
+  rt.privacy.request=async data=>{sent=data;throw Object.assign(new Error('已拒绝'),{status:422});};
+  await a.submitRequest();
+  assert.deepEqual(sent,{...payload,client_id:original});
+  assert.equal(a.data.requestFrozen,false);
+  assert.equal((await open('a')).data.requestFrozen,false);
 });

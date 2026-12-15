@@ -791,3 +791,48 @@ def test_inflight_upload_stops_after_consent_withdrawal(
     with client.app.state.session_factory() as db:
         assert db.get(IntakeItem, int(item['id'])).asset_id is None
         assert db.scalars(select(FamilyRecognitionUsage)).all() == []
+
+
+def test_disabled_recognition_preserves_upload_and_manual_entry_without_queue_or_charges(
+        client, family_factory, auth, tmp_path):
+    from app.v2.operations.models import RecognitionReservation
+
+    _, headers, path, first = draft_item(client, family_factory, auth, tmp_path)
+    limits(client, recognition_provider='disabled', family_pending_recognition_limit=1,
+           family_recognition_daily_limit=1)
+    uploaded = send(client, headers, path, first['id'])
+    assert uploaded.status_code == 200
+    item = uploaded.json()
+    assert item['status'] == 'manual' and item['asset_id']
+    assert item['version'] > first['version']
+    assert send(client, headers, path, first['id']).json() == item
+    second = next_item(client, headers, path)
+    assert send(client, headers, path, second['id'], 'red').status_code == 200
+    candidate = client.post(path + '/candidates', headers=headers, json={
+        'item_id': first['id'], 'client_id': uuid4().hex, 'name': '上衣', 'category': 'top'})
+    assert candidate.status_code == 201, candidate.text
+    assert candidate.json()['asset_id'] == item['asset_id']
+    with client.app.state.session_factory() as db:
+        for model in (RecognitionAttempt, RecognitionReservation, FamilyRecognitionUsage):
+            assert db.scalar(select(model)) is None
+        assert len(db.scalars(select(MediaAssetSize)).all()) == 2
+
+
+def test_disabled_retry_does_not_enqueue_until_recognition_is_enabled(
+        client, family_factory, auth, tmp_path):
+    _, headers, path, first = draft_item(client, family_factory, auth, tmp_path)
+    limits(client, recognition_provider='disabled')
+    assert send(client, headers, path, first['id']).status_code == 200
+    url = path + '/items/' + first['id'] + '/recognition'
+    disabled = client.post(url, headers=headers)
+    assert disabled.status_code == 503
+    assert disabled.json()['error']['code'] == 'RECOGNITION_UNCONFIGURED'
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(RecognitionAttempt)) is None
+        assert db.scalar(select(FamilyRecognitionUsage)) is None
+    client.app.state.settings.recognition_provider = 'ark'
+    for _ in range(2):
+        assert client.post(url, headers=headers).json()['status'] == 'queued'
+    with client.app.state.session_factory() as db:
+        assert len(db.scalars(select(RecognitionAttempt)).all()) == 1
+        assert db.scalars(select(FamilyRecognitionUsage)).one().recognition_requests == 1

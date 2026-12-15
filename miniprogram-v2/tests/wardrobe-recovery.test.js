@@ -291,3 +291,69 @@ test('cancellation, temporary files and saved files still used by another batch 
   assert.deepEqual(removed,[]);
   assert.deepEqual(rt.session.read('f','media-files'),['/saved/photo']);
 });
+
+for(const outcome of ['lost','success','not-executed'])test(
+  'restore after backgrounding reconciles the first submission before saving a changed owner ('+outcome+')',
+  async()=>{
+    const {p,rt}=harness('garment-owners');
+    const archived={id:'g',version:1,archived_at:'2026-10-01',owners:[],last_owners:[{child_id:'a',fit:'fit'}]};
+    const restored={...archived,version:2,archived_at:null,owners:[{child_id:'a',fit:'fit'}]};
+    const other=rt.api.request,submissions=[],queries=[];
+    let hiddenResponse,current=archived,backs=0;
+    wx.navigateBack=()=>{backs++;};
+    rt.api.request=async(url,options={})=>{
+      if(url.endsWith('/garments/g'))return current;
+      if(url.endsWith('/restore')){
+        submissions.push(options.data);
+        if(submissions.length>1)return {...restored,owners:options.data.owners};
+        return new Promise((resolve,reject)=>{hiddenResponse=()=>{
+          if(outcome!=='not-executed')current=restored;
+          if(outcome==='success')resolve(current);
+          else reject(Object.assign(new Error('timeout'),{code:'NETWORK'}));
+        };});
+      }
+      if(url.includes('/wardrobe-operations/')){
+        queries.push(url);
+        return {status:'completed',results:[{status:'success',garment:current}]};
+      }
+      if(url.endsWith('/restore/resolve')){
+        assert.deepEqual(options.data,submissions[0]);
+        return {status:'completed',results:[{status:'failed',error:{code:'NOT_EXECUTED',message:'未执行'}}]};
+      }
+      return other(url,options);
+    };
+    p.onLoad({mode:'restore',id:'g'});
+    await p.onShow();
+    const fit=id=>p.fit({currentTarget:{dataset:{id}},detail:{value:1}});
+    fit('a');
+    const saving=p.save();
+    p.onHide();hiddenResponse();await saving;
+    assert.deepEqual(submissions[0].owners,[{child_id:'a',fit:'fit'}]);
+    await p.onShow();
+    if(outcome==='success'){
+      assert.equal(p.data.alreadyRestored,true);
+      assert.equal(p.data.garment.owners[0].child_id,'a');
+      assert.equal(p.data.pendingRestore,false);
+      assert.equal(backs,0);
+      return;
+    }
+    assert.equal(p.data.pendingRestore,true);
+    p.choose({detail:{value:['b']}});fit('b');
+    assert.equal(p.data.canSave,false);
+    await p.save();
+    assert.deepEqual(queries,[]);assert.equal(backs,0);assert.equal(submissions.length,1);
+    if(outcome==='lost'){
+      await p.queryRestore();
+      assert.deepEqual(queries,['/families/f/wardrobe-operations/'+submissions[0].operation_id]);
+      assert.equal(p.data.alreadyRestored,true);
+      assert.equal(p.data.garment.owners[0].child_id,'a');
+    }else{
+      await p.resolveRestore();
+      assert.equal(p.data.canSave,true);
+      await p.save();
+      assert.deepEqual(submissions[1].owners,[{child_id:'b',fit:'fit'}]);
+      assert.notEqual(submissions[1].operation_id,submissions[0].operation_id);
+      assert.equal(backs,1);
+    }
+    assert.equal(p.data.pendingRestore,false);
+  });
