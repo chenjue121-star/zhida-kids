@@ -2,6 +2,9 @@ const {getRuntime}=require('../../services/runtime');
 const {definePage,navigate,requireLogin,selectFamily,selectChild,confirmation,membership}=require('../../services/page');
 const {styles,measurement,childPayload,ageMonths,ageValue,ageLabel}=require('../../services/forms');
 const ageText=(years,months)=>years==null || months==null?'年龄待完善':years+'岁'+months+'个月';
+function agePicker(age){
+  return {ageYearIndex:age===null || age>83?-1:Math.floor(age/12),ageMonthIndex:age===null?-1:age%12};
+}
 Page(definePage({
   data:{
     childId:null,role:null,version:null,styleOptions:styles,selectedStyles:[],
@@ -42,8 +45,7 @@ Page(definePage({
         patch.ageLabel=age===null?'年龄待完善':ageText(Math.floor(age/12),age%12);
         patch.form={nickname:child.nickname,birthday:child.birthday || '',skin_tone:child.skin_tone || '',height_cm:'',weight_kg:'',measured_on:'',
           age_years:age===null?'':Math.floor(age/12),age_extra_months:age===null?'':age%12};
-        patch.ageYearIndex=age===null || age>83?-1:Math.floor(age/12);
-        patch.ageMonthIndex=age===null?-1:age%12;
+        Object.assign(patch,agePicker(age));
         patch.hasBirthday=!!child.birthday;patch.ageChanged=false;
         patch.skinIndex=this.data.skinOptions.findIndex(o=>o.key===(child.skin_tone || ''));
         patch.latestMeasurement=child.latest_measurement ? {
@@ -91,7 +93,12 @@ Page(definePage({
         if(form.birthday)payload.birthday=form.birthday;
         else if(this.data.ageChanged)payload.age_months=ageMonths(form.age_years,form.age_extra_months);
         const child=await api.request(this.path(),{method:'PUT',data:payload});
-        if(valid()){this.setData({version:child.version,'form.nickname':child.nickname,ageChanged:false,childInitial:child.nickname.slice(0,1)});wx.showToast({title:'资料已保存',icon:'success'});}
+        if(valid()){
+          // Unsaved birthday edits can be undone. A saved birthday becomes the new age default.
+          const picker=payload.birthday?agePicker(ageValue(child)):{};
+          this.setData({...picker,version:child.version,'form.nickname':child.nickname,ageChanged:false,childInitial:child.nickname.slice(0,1)});
+          wx.showToast({title:'资料已保存',icon:'success'});
+        }
       } else {
         const payload=childPayload(form,this.data.selectedStyles);
         const result=await api.request(this.path(),{method:'POST',data:payload,idempotencyKey:session.mutationKey(this.familyId,'create-child',payload)});

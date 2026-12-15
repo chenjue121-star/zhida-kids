@@ -99,7 +99,8 @@ def test_acl_oracle_rejects_cross_family_access_regression(engine, tmp_path, mon
     from sqlalchemy import text
     with engine.begin() as connection:
         connection.execute(text('CREATE TABLE alembic_version (version_num varchar(32) NOT NULL)'))
-        connection.execute(text("INSERT INTO alembic_version VALUES ('0007_launch_operations')"))
+        from app.v2.core.schema import SCHEMA_REVISION
+        connection.execute(text("INSERT INTO alembic_version VALUES (:version)"), {'version': SCHEMA_REVISION})
     # First establish the real ACL oracle accepts this controlled graph.
     m.verify_access(engine, cfg, fixture, media)
     from app.v2.media import router

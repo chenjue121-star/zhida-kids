@@ -316,3 +316,65 @@ def test_sqlite_wal_backup_contains_committed_rows_without_sidecars(tmp_path, sy
     for directory in (bundle, stage):
         assert not list(directory.glob('database.sqlite-*'))
         assert set(module.verify(directory)['files']) == {'database.sqlite', 'media/families/1/synthetic.jpg'}
+
+
+@pytest.mark.parametrize('rehearsal', [False, True])
+def test_backup_omits_unpublished_uploads_and_aliases(tmp_path, synthetic, referenced_photo, rehearsal):
+    from app.v2.release.rehearsal import backup_bundle
+
+    database, media, env = synthetic
+    alias = referenced_photo.with_name('.upload-abcdefgh')
+    alias.hardlink_to(referenced_photo)
+    abandoned = referenced_photo.with_name('.upload-12345678')
+    abandoned.write_bytes(b'unpublished upload')
+    bundle = tmp_path / 'clean-backup'
+    if rehearsal:
+        manifest = backup_bundle(database, media, bundle)
+    else:
+        manifest = backup_module().backup(env, bundle, writes_paused=True)
+    assert not list(bundle.rglob('.upload-*'))
+    assert not any('.upload-' in name for name in manifest['files'])
+    assert 'media/' + referenced_photo.relative_to(media).as_posix() in manifest['files']
+    assert alias.exists() and abandoned.exists()
+
+
+@pytest.mark.parametrize('engine', ['sqlite', 'mysql', 'rehearsal'])
+def test_legacy_restore_checks_full_bundle_and_flags_temporary_photos_for_gc(
+        tmp_path, synthetic, referenced_photo, engine, monkeypatch):
+    from app.v2.release import rehearsal as sqlite_rehearsal
+
+    database, media, env = synthetic
+    bundle = tmp_path / 'old-backup'
+    if engine == 'rehearsal':
+        manifest = sqlite_rehearsal.backup_bundle(database, media, bundle)
+        restore = sqlite_rehearsal.restore_bundle
+    else:
+        if engine == 'mysql':
+            simulate_mysql_source(backup_module(), monkeypatch, synthetic)
+        manifest = backup_module().backup(env, bundle, writes_paused=True)
+        restore = backup_module().restore_stage
+    # Recreate a verified legacy backup containing an abandoned staging file.
+    published = 'media/' + referenced_photo.relative_to(media).as_posix()
+    abandoned = (bundle / published).with_name('.upload-oldstage')
+    abandoned.write_bytes(b'abandoned private upload')
+    abandoned.chmod(0o600)
+    relative = abandoned.relative_to(bundle).as_posix()
+    manifest['files'][relative] = {
+        'bytes': abandoned.stat().st_size, 'sha256': hashlib.sha256(abandoned.read_bytes()).hexdigest()}
+    (bundle / 'manifest.json').write_text(json.dumps(manifest))
+
+    target = tmp_path / 'staged'
+    status = restore(bundle, target)
+    assert status.get('requires_media_gc') is True
+    assert (target / published).read_bytes() == referenced_photo.read_bytes()
+    assert (target / relative).read_bytes() == abandoned.read_bytes()
+    assert json.loads((bundle / 'manifest.json').read_text()) == manifest and abandoned.exists()
+    if engine == 'rehearsal':
+        assert sqlite_rehearsal.verify_restored(bundle, target)
+    else:
+        assert not status['database_imported'] and not status['production_restored']
+        assert backup_module().verify(target) == manifest
+    abandoned.write_bytes(b'modified')
+    with pytest.raises(ValueError, match='hash mismatch'):
+        restore(bundle, tmp_path / 'blocked-stage')
+    assert not (tmp_path / 'blocked-stage').exists()

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, String
+from sqlalchemy import Column, DateTime, Integer, String
 from app.v2.core.clock import utcnow
 from app.v2.core.database import Base, ID
 
@@ -11,3 +11,4 @@ class User(Base):
     created_at = Column(DateTime, nullable=False, default=utcnow)
     # Tombstone preserves foreign keys for other members' shared records.
     closed_at = Column(DateTime)
+    consent_generation = Column(Integer, nullable=False, default=0, server_default='0')

@@ -9,7 +9,7 @@ def production(**overrides):
         jwt_secret='launch-fixture-7af05c83bb764bea832ac4bf', env='production',
         wechat_appid='wxfixtureappid', wechat_secret='wechat-fixture-secret',
         public_api_base_url='https://api.fixture.example.com/v2', privacy_operator='测试运营方',
-        privacy_contact_email='privacy@zhida.test', recognition_provider='disabled',
+        privacy_contact_email='privacy@zhida.example.com', recognition_provider='disabled',
         qweather_api_host='https://fixture.qweatherapi.com', qweather_api_key='fixture-weather-key')
     values.update(overrides)
     return V2Settings(**values)

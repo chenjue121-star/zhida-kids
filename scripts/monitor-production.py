@@ -422,21 +422,29 @@ def advance(previous, sample, now):
     for key in ('api_container', 'worker_container'):
         if data[key] is not True:
             issues[key] = 'critical'
+
+    def missing(code, incident):
+        # Losing a measurement is a separate issue, not evidence of recovery.
+        issues[code + '_unknown'] = 'critical' if code == 'tls' else 'warning'
+        if incident in previous['issues']:
+            issues[incident] = previous['issues'][incident]
+
     for key, code in (('worker_available', 'worker'), ('renewal_timer', 'renewal_timer'), ('renewal_service', 'renewal_result')):
+        name = 'worker_unavailable' if key == 'worker_available' else code
         if data[key] is None:
-            issues[code + '_unknown'] = 'warning'
+            missing(code, name)
         elif data[key] is False:
-            issues['worker_unavailable' if key == 'worker_available' else code] = 'critical'
+            issues[name] = 'critical'
     for key, code, warning, critical, low in (
         ('queue_age_seconds', 'queue', 240, 600, False),
         ('disk_free_percent', 'disk', 20, 10, True),
         ('inode_free_percent', 'inode', 20, 10, True),
         ('tls_days_remaining', 'tls', 30, 14, True)):
         value = data[key]
+        name = {'queue': 'queue_wait', 'disk': 'disk_space', 'inode': 'inode_space', 'tls': 'tls_expiry'}[code]
         if value is None:
-            issues[code + '_unknown'] = 'critical' if code == 'tls' else 'warning'
+            missing(code, name)
         elif (value <= warning if low else value >= warning):
-            name = {'queue': 'queue_wait', 'disk': 'disk_space', 'inode': 'inode_space', 'tls': 'tls_expiry'}[code]
             issues[name] = 'critical' if (value <= critical if low else value >= critical) else 'warning'
     events = list(previous['events'])
     for code in sorted(set(previous['issues']) | set(issues)):

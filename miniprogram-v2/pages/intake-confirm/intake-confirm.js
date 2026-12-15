@@ -65,7 +65,6 @@ Page(definePage({
  },
  edit(e){if(this.data.writable)navigate('garment-edit','?batch='+encodeURIComponent(this.batchId)+'&id='+encodeURIComponent(e.currentTarget.dataset.id));},
  owners(e){if(this.data.writable)navigate('garment-owners','?batch='+encodeURIComponent(this.batchId)+'&id='+encodeURIComponent(e.currentTarget.dataset.id));},
- preview(e){const asset=e.currentTarget.dataset.asset;if(asset)return this.run(()=>getRuntime().media.preview(this.familyId,asset,{draft:true}),false,{background:true});},
  decision(e){const {id,action,garment}=e.currentTarget.dataset;const choices=getRuntime().session.read(this.familyId,'duplicate-choices:'+this.batchId)||{};choices[id]={action,existing_garment_id:garment||null};getRuntime().session.write(this.familyId,'duplicate-choices:'+this.batchId,choices);this.update(this.data.batch);this.images(()=>true);},
  reviewExisting(e){navigate('garment-owners','?id='+encodeURIComponent(e.currentTarget.dataset.garment)+'&mode='+ (e.currentTarget.dataset.archived?'restore':'sharing'));},
  entries(){return forms.selectedCandidates(this.data.candidates).map(c=>{if(!c.category)throw new Error('请核对每件衣物的类别');if(c.duplicates.length && !c.decision)throw new Error('请先核对同图已有衣物：使用已有或另一件同款');const decision=c.decision||{action:'new'};const old=c.duplicates.find(g=>g.id===decision.existing_garment_id);return {candidate_id:c.id,expected_version:c.version,...decision,...(old?{expected_garment_version:old.version}:{})};});},

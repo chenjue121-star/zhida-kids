@@ -63,15 +63,16 @@ class RecognitionWorker:
             db.commit()
 
     def _locked(self, db, attempt_id):
-        # Discover identity without locking, then follow the common family-first order.
+        # Discover identity, then follow the actor -> family -> consent lock order.
         row = db.execute(select(RecognitionAttempt.item_id, IntakeItem.batch_id, IntakeBatch.family_id,
             IntakeBatch.created_by).join(IntakeItem, IntakeItem.id == RecognitionAttempt.item_id)
             .join(IntakeBatch, IntakeBatch.id == IntakeItem.batch_id).where(RecognitionAttempt.id == attempt_id)).first()
         if row is None:
             return None
         item_id, batch_id, family_id, creator_id = row
-        user = db.get(User, creator_id)
-        permission = True
+        user = db.scalar(select(User).where(User.id == creator_id).with_for_update()
+                         .execution_options(populate_existing=True))
+        permission = user.closed_at is None
         try:
             family_access(db, family_id, user, ('admin', 'editor'), lock=True)
             from app.v2.operations.authorization import require_current_consent
@@ -84,7 +85,9 @@ class RecognitionWorker:
                          .execution_options(populate_existing=True))
         attempt = db.scalar(select(RecognitionAttempt).where(RecognitionAttempt.id == attempt_id).with_for_update()
                             .execution_options(populate_existing=True))
-        return batch, item, attempt, permission
+        # A new grant must never authorize a request from an earlier grant,
+        # even if both transactions have the same timestamp.
+        return batch, item, attempt, permission and attempt.consent_generation == user.consent_generation
 
     def _terminal(self, item, attempt, status, code, message):
         attempt.status = status

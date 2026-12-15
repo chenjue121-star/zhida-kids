@@ -485,3 +485,232 @@ test('a deletion started before per-child keys were introduced can only resume f
   assert.equal(a.data.requestFrozen,false);
   assert.equal((await open('a')).data.requestFrozen,false);
 });
+
+function leavingFamily(){
+  const setup=page('family-detail');
+  const {rt,p,platform}=setup;
+  const {selectFamily}=require('../services/page');
+  selectFamily('f');
+  rt.session.capability('f','editor');
+  rt.session.write('f','media-files',['/saved/photo']);
+  rt.session.write('f','children',[{id:'c'}]);
+  const removed=[];
+  platform.removeSavedFile=({filePath})=>removed.push(filePath);
+  let post;
+  platform.request=options=>{post=options;};
+  p.onLoad({id:'f'});
+  p.setData({ready:true,role:'editor'});
+  p.leave();
+  const pending=p.confirmAction();
+  assert.equal(post.method,'POST');
+  assert.match(post.url,/\/families\/f\/leave$/);
+  return {...setup,post,pending,removed};
+}
+
+test('native back followed by a child refresh cannot discard a successful leave',async()=>{
+  const {p,rt,post,pending,removed,routes}=leavingFamily();
+  p.onUnload();
+  // The previous children page selected its child before the POST committed.
+  require('../services/page').selectChild('c');
+  post.success({statusCode:204});
+  await pending;
+  assert.equal(rt.session.read('f','children'),undefined);
+  assert.equal(rt.session.read('_','family'),undefined);
+  assert.equal(rt.session.canEdit('f'),false);
+  assert.deepEqual(removed,['/saved/photo']);
+  assert.equal(rt.context.capture().current,null);
+  assert.deepEqual(routes,['/pages/families/families']);
+});
+
+test('a delayed leave cleans up only the departed family and preserves the new selection',async()=>{
+  const {p,rt,post,pending,removed,routes}=leavingFamily();
+  p.onUnload();
+  require('../services/page').selectFamily('other');
+  rt.session.write('other','children',[{id:'current'}]);
+  post.success({statusCode:204});
+  await pending;
+  assert.deepEqual(removed,['/saved/photo']);
+  assert.equal(rt.session.read('_','family'),'other');
+  assert.deepEqual(rt.session.read('other','children'),[{id:'current'}]);
+  assert.equal(rt.context.capture().current.familyId,'other');
+  assert.deepEqual(routes,[]);
+});
+
+test('a delayed leave cannot purge a new login even for the same user and family',async()=>{
+  const {p,rt,post,pending,removed,routes}=leavingFamily();
+  p.onUnload();
+  rt.session.set({token:'replacement',user:{id:'u'}});
+  require('../services/page').selectFamily('f');
+  rt.session.write('f','children',[{id:'new'}]);
+  post.success({statusCode:204});
+  await pending;
+  assert.deepEqual(rt.session.read('f','children'),[{id:'new'}]);
+  assert.deepEqual(removed,[]);
+  assert.deepEqual(routes,[]);
+});
+
+test('a hidden family page cannot reselect a departed family on resume',async()=>{
+  const {p,rt,post,pending,routes}=leavingFamily();
+  p.onHide();
+  post.success({statusCode:204});
+  await pending;
+  assert.equal(rt.session.read('_','family'),undefined);
+  p.onShow();
+  assert.equal(rt.session.read('_','family'),undefined);
+  assert.deepEqual(routes,['/pages/families/families']);
+});
+
+test('saving a birthday replaces the age picker defaults for the next save',async()=>{
+  const {p,rt}=page('child-edit');
+  rt.session.write('_','family','f');
+  const year=new Date().getFullYear(),birthday=(year-4)+'-01-01';
+  const child={nickname:'小雨',birthday:(year-1)+'-01-01',version:1};
+  const updates=[];
+  rt.api.request=async(path,options={})=>{
+    if(path.endsWith('/members'))return [{user_id:'u',role:'editor',status:'active'}];
+    if(options.method==='PUT'){
+      updates.push(options.data);
+      return {...child,...options.data,version:2};
+    }
+    return child;
+  };
+  p.onLoad({id:'c'});
+  await p.reload();
+  p.birthday({detail:{value:birthday}});
+  await p.save();
+  p.clearBirthday();
+  await p.save();
+  assert.equal(updates[0].birthday,birthday);
+  assert.equal(updates[1].age_months,4*12+new Date().getMonth());
+  assert.equal(updates[1].expected_version,2);
+  assert.equal(updates[1].birthday,undefined);
+});
+
+function revokingInvitation(){
+  const {p,rt,platform}=page('family-detail');
+  require('../services/page').selectFamily('f');
+  p.onLoad({id:'f'});
+  p.setData({ready:true,role:'admin',family:{name:'家'},invitation:{invitation_id:'one',token:'old'}});
+  let deletion;
+  platform.request=o=>{
+    if(o.method==='DELETE')deletion=o;
+    else o.success({statusCode:200,data:o.url.endsWith('/members')?
+      [{user_id:'u',role:'admin',status:'active'}]:{id:'f',name:'家'}});
+  };
+  const pending=p.revoke();
+  p.onHide();
+  return {p,rt,deletion,pending};
+}
+
+for(const used of [false,true]){
+  test('an invitation retired in the background stays unavailable after onShow, used='+used,async()=>{
+    const {p,deletion,pending}=revokingInvitation();
+    deletion.success(used?{statusCode:409,data:{error:{code:'INVITATION_USED'}}}:{statusCode:204});
+    await pending;
+    await p.onShow();
+    assert.equal(p.data.ready,true);
+    assert.equal(p.data.invitation,null);
+    assert.match(p.data.invitationNote,used?/加入/:/撤销/);
+    assert.doesNotMatch(p.onShareAppMessage().path,/token=/);
+    p.inviteRole({detail:{value:'1'}});
+    assert.equal(p.data.inviteRole,1);
+  });
+}
+
+test('resuming before invitation revocation finishes does not enable sharing the retired token',async()=>{
+  const {p,deletion,pending}=revokingInvitation();
+  await p.onShow();
+  assert.doesNotMatch(p.onShareAppMessage().path,/token=/);
+  deletion.success({statusCode:204});
+  await pending;
+  assert.equal(p.data.busy,false);
+  assert.equal(p.data.invitation,null);
+});
+
+test('a late invitation response never clears a replacement invitation',async()=>{
+  const {p,deletion,pending}=revokingInvitation();
+  await p.onShow();
+  p.setData({invitation:{invitation_id:'two',token:'new'}});
+  deletion.success({statusCode:204});
+  await pending;
+  assert.equal(p.data.invitation.invitation_id,'two');
+  assert.equal(p.data.invitationNote,'');
+});
+
+for(const lostFamily of [false,true]){
+  test('a missing child only blocks the privacy page if family access was lost, lostFamily='+lostFamily,async()=>{
+    const {p,rt,platform}=page('privacy');
+    require('../services/page').selectFamily('f');
+    p.onLoad({family:'f',child:'c',kind:'child_deletion'});
+    p.setData({reason:'仅限儿童申请的说明',requestFrozen:true});
+    rt.privacy.policy=async()=>({version:'v2',ready:true});
+    rt.privacy.requests=async()=>[{id:'1',kind:'child_deletion',status:'processing'}];
+    platform.request=o=>{
+      if(o.url.endsWith('/members'))return o.success({statusCode:200,data:[{user_id:'u',role:'admin',status:'active'}]});
+      if(o.url.endsWith('/families/f') && !lostFamily)return o.success({statusCode:200,data:{id:'f'}});
+      o.success({statusCode:404,data:{error:{code:'NOT_FOUND'}}});
+    };
+    await p.onShow();
+    if(lostFamily){
+      assert.equal(p.data.accessRevoked,true);
+      assert.equal(p.data.ready,false);
+      assert.equal(rt.session.read('_','family'),undefined);
+      return;
+    }
+    assert.equal(p.data.ready,true);
+    assert.equal(p.data.policy.version,'v2');
+    assert.equal(p.data.requests[0].statusLabel,'处理中');
+    assert.equal(p.data.child,null);
+    assert.equal(p.data.requestKind,'feedback');
+    assert.equal(p.data.reason,'');
+    assert.equal(p.data.requestFrozen,false);
+    p.togglePolicy();
+    assert.equal(p.data.policyOpen,true);
+    assert.equal(p.data.status.accepted,true);
+  });
+}
+
+test('child deletion history distinguishes children, namesakes and redacted entries in the same minute',async()=>{
+  const {p,rt}=page('privacy');
+  p.onLoad({});
+  rt.privacy.policy=async()=>({version:'v2',ready:true});
+  rt.privacy.requests=async()=>['小一','小二','小一',undefined,undefined].map((child_nickname,i)=>({
+    id:String(i+1),kind:'child_deletion',status:'pending',created_at:'2026-12-01T01:23:45',child_nickname
+  }));
+  await p.onShow();
+  const titles=p.data.requests.map(item=>item.kindLabel);
+  assert.equal(new Set(titles).size,5);
+  assert.match(titles[0],/小一/);
+  assert.match(titles[1],/小二/);
+  assert.match(titles[3],/4/);
+  assert.doesNotMatch(titles[3],/小一|小二|undefined/);
+});
+
+test('a pending leave stays locked after resume and a network failure permits retry',async()=>{
+  const {p,rt,post,pending,removed,routes}=leavingFamily();
+  p.onHide();
+  rt.api.request=async path=>path.endsWith('/members')?
+    [{user_id:'u',role:'editor',status:'active'}]:{id:'f',name:'家'};
+  await p.onShow();
+  p.leave();
+  assert.equal(p.data.pendingAction,null);
+  post.fail();
+  await pending;
+  assert.equal(p.data.busy,false);
+  assert.equal(rt.session.read('_','family'),'f');
+  assert.deepEqual(removed,[]);
+  assert.deepEqual(routes,[]);
+  p.leave();
+  assert.equal(p.data.pendingAction.type,'leave');
+});
+
+test('an invitation from a previous login is not shared after signing in again',async()=>{
+  const {p,rt,deletion,pending}=revokingInvitation();
+  await p.onShow();
+  p.onHide();
+  rt.session.set({token:'new',user:{id:'u'}});
+  deletion.success({statusCode:204});
+  await pending;
+  await p.onShow();
+  assert.doesNotMatch(p.onShareAppMessage().path,/token=/);
+});

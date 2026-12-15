@@ -16,7 +16,8 @@ def collect_orphans(sessions, storage, *, grace_seconds=86400, now=None, apply=F
     cutoff = now.timestamp() - grace_seconds
     result = {'scanned': 0, 'referenced': 0, 'young': 0, 'eligible': 0, 'deleted': 0, 'skipped': 0,
               'dry_run': not apply}
-    for snapshot in storage.objects():
+    snapshots = storage.objects() if family_id is None else storage.objects(family_id=family_id)
+    for snapshot in snapshots:
         if family_id is not None and snapshot.family_id != family_id:
             continue
         result['scanned'] += 1

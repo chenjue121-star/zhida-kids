@@ -3,31 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
-import ipaddress
 import re
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.v2.core.hostnames import valid_hostname
 from app.v2.core.privacy_identity import privacy_contact_valid, privacy_operator_complete
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
-
-
-def valid_hostname(host, *, public=False):
-    try:
-        ipaddress.ip_address(host)
-        return not public
-    except ValueError:
-        pass
-    if not host or len(host) > 253 or not all(re.fullmatch(
-        r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in host.split('.')):
-        return False
-    if not public:
-        return True
-    tld = host.rsplit('.', 1)[-1]
-    return '.' in host and bool(re.fullmatch(r'(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})', tld)) and tld not in {
-        'test', 'invalid', 'example', 'internal', 'local', 'localhost'}
 
 
 def valid_https_url(value, *, host_only=False, public=False):

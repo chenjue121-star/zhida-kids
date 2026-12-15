@@ -4,12 +4,26 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from contextlib import suppress
 from typing import Protocol
 
 from app.v2.core.errors import fail
+
+
+_ASSET_KEY = re.compile(r'families/[1-9][0-9]*/([0-9a-f]{2})/([0-9a-f]{64})\.jpg')
+
+
+def is_upload_temporary(key: str) -> bool:
+    """Reserved staging names, never valid asset keys or backup inputs."""
+    return bool(re.fullmatch(r'families/[1-9][0-9]*/[0-9a-f]{2}/\.upload-[A-Za-z0-9_-]+', key))
+
+
+def _scan_error(error):
+    # os.walk otherwise silently drops unreadable subdirectories.
+    raise error
 
 
 class PrivateStorage(Protocol):
@@ -45,9 +59,10 @@ class FileStorage:
             fail(422, 'INVALID_ASSET_KEY', '照片存储标识无效')
         self.root = Path(root).resolve()
 
-    def _path(self, object_key: str) -> Path:
-        match = re.fullmatch(r'families/[1-9][0-9]*/([0-9a-f]{2})/([0-9a-f]{64})\.jpg', object_key)
-        if not match or match[1] != match[2][:2]:
+    def _path(self, object_key: str, *, allow_temporary=False) -> Path:
+        match = _ASSET_KEY.fullmatch(object_key)
+        asset = match and match[1] == match[2][:2]
+        if not asset and not (allow_temporary and is_upload_temporary(object_key)):
             fail(422, 'INVALID_ASSET_KEY', '照片存储标识无效')
         path = self.root
         if path.is_symlink():
@@ -113,7 +128,10 @@ class FileStorage:
 
     def delete(self, object_key: str) -> bool:
         """Delete only a validated, family-scoped path; never follow links."""
-        path = self._path(object_key)
+        return self._unlink(object_key, allow_temporary=False)
+
+    def _unlink(self, object_key: str, *, allow_temporary: bool) -> bool:
+        path = self._path(object_key, allow_temporary=allow_temporary)
         try:
             path.unlink()
         except FileNotFoundError:
@@ -121,7 +139,7 @@ class FileStorage:
         return True
 
     def objects(self, *, family_id=None):
-        """Enumerate regular assets without traversing any symbolic links."""
+        """Enumerate assets and interrupted uploads without following links."""
         if self.root.is_symlink():
             fail(422, 'INVALID_ASSET_KEY', '照片存储标识无效')
         start = self.root
@@ -132,23 +150,32 @@ class FileStorage:
                 start /= part
                 if start.is_symlink():
                     fail(422, 'INVALID_ASSET_KEY', '照片存储标识无效')
-        for folder, directories, filenames in os.walk(start, followlinks=False):
+        try:
+            start.lstat()
+        except FileNotFoundError:
+            # The first upload creates the family directory.
+            return
+        for folder, directories, filenames in os.walk(start, followlinks=False, onerror=_scan_error):
             directories[:] = sorted(d for d in directories if not (Path(folder) / d).is_symlink())
             for name in sorted(filenames):
                 path = Path(folder) / name
-                if path.is_symlink() or not path.is_file():
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    # A concurrent upload may have already unlinked its temporary name.
+                    continue
+                if not stat.S_ISREG(info.st_mode):
                     continue
                 key = path.relative_to(self.root).as_posix()
-                if not re.fullmatch(r'families/[1-9][0-9]*/[0-9a-f]{2}/[0-9a-f]{64}\.jpg', key):
+                if not (_ASSET_KEY.fullmatch(key) or is_upload_temporary(key)):
                     continue
-                self._path(key)
-                info = path.stat(follow_symlinks=False)
+                self._path(key, allow_temporary=True)
                 yield StoredObject(key, int(key.split('/')[1]), info.st_size,
                                    info.st_mtime, info.st_ino, info.st_dev)
 
     def delete_snapshot(self, snapshot: StoredObject, *, older_than: float) -> bool:
         """Fence GC against a file replaced or touched since its initial scan."""
-        path = self._path(snapshot.object_key)
+        path = self._path(snapshot.object_key, allow_temporary=True)
         try:
             info = path.stat(follow_symlinks=False)
         except FileNotFoundError:
@@ -158,7 +185,7 @@ class FileStorage:
             return False
         if info.st_mtime > older_than:
             return False
-        return self.delete(snapshot.object_key)
+        return self._unlink(snapshot.object_key, allow_temporary=True)
 
     def check_writable(self) -> bool:
         """Probe private creation and removal, leaving no persistent object."""

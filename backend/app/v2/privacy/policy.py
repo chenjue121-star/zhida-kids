@@ -18,7 +18,8 @@ def policy(settings):
         'version': getattr(settings, 'privacy_policy_version', POLICY_VERSION),
         'operator': operator,
         'contact_email': contact,
-        'ready': privacy_operator_complete(operator) and privacy_contact_valid(contact),
+        'ready': privacy_operator_complete(operator) and privacy_contact_valid(
+            contact, allow_test_domains=getattr(settings, 'env', None) == 'test'),
         'sections': [
             {'title': '收集的信息与用途', 'body': '为提供儿童衣橱、穿搭和家庭协作服务，我们保存微信登录标识、你设置的昵称、家庭成员关系、孩子昵称、年龄或生日、衣物信息、合身关系、穿衣偏好、穿搭记录以及同意和申请处理记录。儿童生日可用年龄代替，身高、体重、测量日期和肤色为选填；现有穿搭规则不依据肤色计算建议。本服务由家长或监护人使用，儿童无需自行注册。录入前请分别同意用户政策，并确认你是监护人或已取得监护人授权。不满十四周岁儿童的个人信息属于敏感个人信息，泄露可能暴露儿童身份关联、身体状况或家庭活动信息；本政策中与儿童有关的内容构成专门保护规则。请只填写服务所需的信息。'},
             {'title': '家庭共享', 'body': '家庭资料在你主动创建家庭、接受邀请或邀请成员后，按管理员、编辑者和查看者权限共享。成员显示名、儿童档案、衣物、偏好和历史方案可能对家庭授权成员可见，历史方案中保存的位置及天气快照也在此范围内。查看者可读取获准资料，编辑者可进行相应编辑，管理员可管理成员并提交家庭儿童资料删除申请。邀请前请确认对方身份和权限；移除成员会停止其后续访问，但无法撤回其已截图、下载或记录的内容。'},

@@ -56,8 +56,18 @@ Page(definePage({
       if(selected && selected!==this.familyId)throw new Error('当前家庭已变化，请从宝贝档案重新进入');
       const info=await membership(this.familyId);if(!valid())return;
       role=info.role;
-      if(role==='admin')child=await rt.api.request('/families/'+encodeURIComponent(this.familyId)+'/children/'+encodeURIComponent(this.childId));
+      if(role==='admin'){
+        try{child=await rt.api.request('/families/'+encodeURIComponent(this.familyId)+'/children/'+encodeURIComponent(this.childId));}
+        catch(e){
+          // Archiving a child removes that target, not the account's policy and request history.
+          if(e.status!==404 || e.code!=='NOT_FOUND')throw e;
+        }
+      }
       if(!valid())return;
+    }
+    if(!child && this.data.requestKind==='child_deletion'){
+      delete this._reasons.child_deletion;
+      this.setData({requestKind:'feedback',reason:this._reasons.feedback || '',requestFrozen:false,requestMessage:''});
     }
     const consentRequired=loggedIn && needsConsent(status);
     this.setData({policy,status,loggedIn,consentRequired,ready:true,role,child,historyError,
@@ -66,8 +76,17 @@ Page(definePage({
     this.restoreRequest();
   });},
   togglePolicy(){if(this.data.loggedIn && !this.data.consentRequired)this.setData({policyOpen:!this.data.policyOpen});},
-  requestViews(items){return items.map(item=>({...item,
-    createdLabel:localTime(item.created_at),message:item.kind==='feedback'?'':item.message,kindLabel:labels[item.kind] || '资料申请',statusLabel:statusLabels[item.status] || '已登记'}));},
+  requestViews(items){
+    return items.map(item=>{
+      let kindLabel=labels[item.kind] || '资料申请';
+      if(item.kind==='child_deletion'){
+        kindLabel+=' #'+item.id;
+        if(item.child_nickname)kindLabel+=' · '+item.child_nickname;
+      }
+      return {...item,kindLabel,createdLabel:localTime(item.created_at),message:item.kind==='feedback'?'':item.message,
+        statusLabel:statusLabels[item.status] || '已登记'};
+    });
+  },
   agreement(e){if(!this.data.busy)this.setData({accepted:e.detail.value.includes('accepted')});},
   guardianCheck(e){if(!this.data.busy)this.setData({guardian:e.detail.value.includes('guardian')});},
   accept(){if(this.data.busy)return;this.setData({errorArea:'consent'});return this.run(async valid=>{

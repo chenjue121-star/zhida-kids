@@ -177,3 +177,27 @@ def test_previous_default_consent_restricts_family_access_until_renewed(client, 
                           json={'version': CURRENT_VERSION, 'accepted': True, 'guardian': True})
     assert renewed.status_code == 200 and renewed.json()['guardian_accepted'] is True
     assert client.get('/v2/families', headers=headers).status_code == 200
+
+
+@pytest.mark.parametrize('email', [
+    'privacy@example..com', 'privacy..dept@example.com', 'privacy@example.com,',
+    '.privacy@example.com', 'privacy.@example.com', 'privacy@-example.com',
+    'privacy@example-.com', 'privacy@localhost.test', 'privacy@example.invalid',
+    'privacy@192.0.2.1', 'privacy@example.c', 'privacy@' + 'a' * 64 + '.com',
+    'a' * 65 + '@example.com', 'privacy@example.com/path',
+])
+def test_release_rejects_contacts_disallowed_by_public_api_check(email):
+    settings = production()
+    settings.privacy_contact_email = email
+    assert not policy(settings)['ready']
+    report = configuration_report(settings)
+    assert report['status'] == 'blocked'
+    assert not next(item for item in report['checks'] if item['name'] == 'privacy_contact')['passed']
+    with pytest.raises(ValidationError, match='V2_PRIVACY_CONTACT_EMAIL'):
+        production(privacy_contact_email=email)
+
+
+def test_release_accepts_dotted_and_tagged_mailbox_with_ascii_spaces():
+    settings = production(privacy_contact_email=' Privacy.Team+children@Mail.Example.com ')
+    assert policy(settings)['contact_email'] == 'Privacy.Team+children@Mail.Example.com'
+    assert configuration_report(settings)['status'] == 'ready'

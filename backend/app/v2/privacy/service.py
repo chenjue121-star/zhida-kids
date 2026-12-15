@@ -6,7 +6,8 @@ from sqlalchemy import select
 from app.v2.children.models import Child
 from app.v2.core.errors import fail
 from app.v2.families.access import family_access
-from app.v2.identity.models import User
+from app.v2.families.models import Membership
+from app.v2.identity.access import lock_active_user
 from app.v2.privacy.models import PrivacyConsent, PrivacyRequest
 from app.v2.privacy.policy import enforcement_enabled, policy
 
@@ -40,9 +41,11 @@ def record_consent(db, user, settings, body, now):
         fail(409, 'PRIVACY_VERSION_CHANGED', '隐私政策已更新，请重新阅读并同意')
     if not current['ready']:
         fail(503, 'PRIVACY_POLICY_NOT_READY', '隐私政策尚未配置完成，请稍后重试')
-    db.scalar(select(User).where(User.id == user.id).with_for_update())
+    user = lock_active_user(db, user.id)
     consent = db.scalar(select(PrivacyConsent).where(PrivacyConsent.user_id == user.id,
                                                     PrivacyConsent.version == body.version).with_for_update())
+    if not body.guardian and (consent is None or consent.guardian_accepted):
+        user.consent_generation += 1
     if consent is None:
         consent = PrivacyConsent(user_id=user.id, version=body.version)
         db.add(consent)
@@ -55,7 +58,8 @@ def record_consent(db, user, settings, body, now):
 
 
 def revoke_consent(db, user, settings, now):
-    db.scalar(select(User).where(User.id == user.id).with_for_update())
+    user = lock_active_user(db, user.id)
+    user.consent_generation += 1
     for consent in db.scalars(select(PrivacyConsent).where(PrivacyConsent.user_id == user.id).with_for_update()):
         consent.accepted = False
         consent.guardian_accepted = False
@@ -81,17 +85,42 @@ def request_json(row):
     return result
 
 
+def _request_views(db, user, rows):
+    # History remains available after withdrawal. Resolve labels from current
+    # access, never from an earlier response or an archived child snapshot.
+    items = [request_json(row) for row in rows]
+    targets = {row.id: item for row, item in zip(rows, items) if row.kind == 'child_deletion'}
+    if not targets:
+        return items
+    settings = db.info.get('v2_settings')
+    if settings is None:
+        return items
+    if enforcement_enabled(settings):
+        status = consent_status(db, user, settings)
+        if status['consent_required'] or not status['guardian_accepted']:
+            return items
+    names = select(PrivacyRequest.id, Child.nickname).join(
+        Child, (Child.id == PrivacyRequest.child_id) & (Child.family_id == PrivacyRequest.family_id)
+    ).join(Membership, Membership.family_id == Child.family_id).where(
+        PrivacyRequest.id.in_(targets), PrivacyRequest.user_id == user.id,
+        Membership.user_id == user.id, Membership.status == 'active', Membership.role == 'admin',
+        Child.archived_at.is_(None))
+    for request_id, nickname in db.execute(names):
+        targets[request_id]['child_nickname'] = nickname
+    return items
+
+
 def submit_request(db, user, body, now):
     digest = hashlib.sha256(json.dumps(body.model_dump(mode='json'), sort_keys=True,
                                        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     # Serialize each user's key namespace; never trust a family/actor supplied by the client.
-    db.scalar(select(User).where(User.id == user.id).with_for_update())
+    user = lock_active_user(db, user.id)
     row = db.scalar(select(PrivacyRequest).where(PrivacyRequest.user_id == user.id,
                                                 PrivacyRequest.client_id == body.client_id).with_for_update())
     if row is not None:
         if row.request_hash != digest:
             fail(409, 'IDEMPOTENCY_CONFLICT', '同一申请标识不能用于不同内容')
-        return request_json(row)
+        return _request_views(db, user, [row])[0]
     if body.family_id is not None:
         family_access(db, body.family_id, user, ('admin',) if body.kind == 'child_deletion' else None, lock=True)
     if body.child_id is not None:
@@ -101,9 +130,10 @@ def submit_request(db, user, body, now):
     row = PrivacyRequest(user_id=user.id, **body.model_dump(), request_hash=digest, created_at=now, updated_at=now)
     db.add(row)
     db.flush()
-    return request_json(row)
+    return _request_views(db, user, [row])[0]
 
 
 def list_requests(db, user):
-    return [request_json(row) for row in db.scalars(select(PrivacyRequest).where(PrivacyRequest.user_id == user.id)
-                                                   .order_by(PrivacyRequest.id.desc()))]
+    rows = db.scalars(select(PrivacyRequest).where(PrivacyRequest.user_id == user.id)
+                      .order_by(PrivacyRequest.id.desc())).all()
+    return _request_views(db, user, rows)

@@ -3,6 +3,7 @@ from sqlalchemy import select, func
 from app.v2.core.clock import utcnow
 from app.v2.core.errors import DomainError, fail
 from app.v2.families.access import check_version
+from app.v2.identity.models import User
 from app.v2.families.service import receipt
 from app.v2.children.service import get_child
 from app.v2.recognition.models import IntakeBatch, IntakeItem, Candidate, RecognitionAttempt
@@ -220,6 +221,7 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None, settings=
     item.version += 1
     batch.version += 1
     attempt = RecognitionAttempt(item_id=item.id, generation=item.generation,
+        consent_generation=db.get(User, batch.created_by).consent_generation,
         request_id=uuid4().hex, available_at=now)
     db.add(attempt)
     db.flush()

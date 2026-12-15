@@ -73,7 +73,7 @@ function createMedia(platform,api,session,context){
    const current=guard(f,!!(options && options.draft));
    const path=await this.image(f,assetId,options);
    assertCurrent(current);
-   if(path)platform.previewImage({current:path,urls:[path]});}
+   if(path)platform.previewImage({current:path,urls:[path],fail:options?.onFailure});}
  };
 }
 module.exports={createMedia};

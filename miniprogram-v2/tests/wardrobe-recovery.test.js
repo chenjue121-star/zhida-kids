@@ -357,3 +357,241 @@ for(const outcome of ['lost','success','not-executed'])test(
     }
     assert.equal(p.data.pendingRestore,false);
   });
+
+function registeredPhoto(){
+  const {p,rt}=harness('intake'),removed=[];
+  const item={id:'i',client_id:'p',source:'album',status:'manual',asset_id:null,version:2};
+  const photo={...item,item_id:'i',status:'uploadFailed',local_path:'/saved/photo',local_saved:true};
+  const draft={...batch(),items:[item],candidates:[]};
+  const discarded={...item,discarded:true,version:3};
+  p.batchId=draft.id;
+  p.store([photo]);p.update(draft);
+  rt.session.write('f','media-files',[photo.local_path]);
+  wx.removeSavedFile=o=>{removed.push(o.filePath);o.success?.();};
+  rt.intake.discardItem=async()=>discarded;
+  rt.intake.get=async()=>({...draft,items:[discarded]});
+  return {p,rt,removed,photo,discard:()=>p.discard({currentTarget:{dataset:{id:item.id}}})};
+}
+
+test('discard after photo registration and failed upload removes the saved copy before the next refresh',async()=>{
+  const {p,rt,removed,photo,discard}=registeredPhoto();
+  rt.intake.get=async()=>{throw new Error('offline');};
+  await discard();
+  assert.deepEqual(p.local(),[]);
+  assert.deepEqual(removed,[photo.local_path]);
+  assert.equal(rt.session.read('f','media-files'),undefined);
+  assert.equal(p.data.photoCount,0);
+});
+
+test('a confirmed server discard cleans up once on reload after losing the original reply',async()=>{
+  const {p,rt,removed,photo,discard}=registeredPhoto();
+  rt.intake.discardItem=async()=>{throw Object.assign(new Error('offline'),{code:'NETWORK'});};
+  await discard();
+  assert.deepEqual(p.local(),[photo]);assert.deepEqual(removed,[]);
+  await p.reload();await p.refresh();
+  assert.equal(p.data.photoCount,0);assert.deepEqual(p.local(),[]);
+  assert.deepEqual(removed,[photo.local_path]);
+});
+
+test('a registered photo discarded in one batch keeps a saved file used in another',async()=>{
+  const {p,rt,removed,photo,discard}=registeredPhoto();
+  rt.session.write('f','intake-local:second',[{...photo,item_id:'other'}]);
+  await discard();
+  assert.deepEqual(p.local(),[]);
+  assert.deepEqual(removed,[]);
+  assert.deepEqual(rt.session.read('f','media-files'),[photo.local_path]);
+});
+
+test('discarding a registered photo while leaving the page only cleans up the original account',async()=>{
+  const {p,rt,removed,photo,discard}=registeredPhoto();
+  const reply=rt.intake.discardItem;
+  let finish;
+  rt.intake.discardItem=()=>new Promise(resolve=>{finish=()=>resolve(reply());});
+  const pending=discard();await new Promise(r=>setImmediate(r));p.onHide();
+  finish();await pending;
+  assert.deepEqual(p.local(),[]);assert.deepEqual(removed,[photo.local_path]);
+});
+
+test('late registered photo discard cannot delete a matching draft in a new session',async()=>{
+  const {p,rt,removed,photo,discard}=registeredPhoto();
+  const reply=rt.intake.discardItem;
+  let finish;
+  rt.intake.discardItem=()=>new Promise(resolve=>{finish=()=>resolve(reply());});
+  const pending=discard();await new Promise(r=>setImmediate(r));
+  rt.session.set({token:'new',user:{id:'another'}});removed.length=0;
+  rt.session.capability('f','editor');p.store([photo]);rt.session.write('f','media-files',[photo.local_path]);
+  finish();await pending;
+  assert.deepEqual(p.local(),[photo]);assert.deepEqual(removed,[]);
+});
+
+for(const name of ['intake','intake-confirm']){
+  test(name+' reports an original download failure and supports retry without replacing existing errors',async()=>{
+    const {p}=harness(name),messages=[],opened=[];
+    const event={currentTarget:{dataset:{asset:'asset'}}};
+    wx.showToast=o=>messages.push(o.title);
+    wx.downloadFile=o=>o.fail({errMsg:'offline'});
+    wx.previewImage=o=>opened.push(o.current);
+    p.data.error='提交结果尚待核实';
+    await p.preview(event);
+    assert.equal(messages.length,1);assert.match(messages[0],/原图.*重试/);
+    assert.equal(p.data.error,'提交结果尚待核实');
+    wx.downloadFile=o=>o.success({tempFilePath:'/original',statusCode:200});
+    await p.preview(event);
+    assert.deepEqual(opened,['/original']);assert.equal(messages.length,1);
+  });
+
+  test(name+' handles lost edit access and suppresses feedback from a hidden preview',async()=>{
+    const {p,rt}=harness(name),messages=[];
+    const event={currentTarget:{dataset:{asset:'asset'}}};
+    wx.showToast=o=>messages.push(o.title);
+    let finish;
+    wx.downloadFile=o=>{finish=o.fail;};
+    const request=p.preview(event);
+    p.onHide();finish({errMsg:'offline'});await request;
+    p._visible=true;
+    wx.downloadFile=o=>o.success({statusCode:403});
+    rt.api.request=async()=>[{user_id:'u',role:'viewer',status:'active'}];
+    await p.preview(event);
+    assert.equal(p.data.writable,false);assert.equal(p.data.ready,false);
+    assert.match(p.data.error,/权限/);assert.deepEqual(messages,[]);
+  });
+}
+
+test('intake reports native preview failures for both local files and downloaded originals',async()=>{
+  const {p}=harness('intake'),messages=[];
+  wx.showToast=o=>messages.push(o.title);
+  wx.downloadFile=o=>o.success({tempFilePath:'/original',statusCode:200});
+  wx.previewImage=o=>o.fail?.({errMsg:'previewImage:fail'});
+  await p.preview({currentTarget:{dataset:{path:'/local'}}});
+  await p.preview({currentTarget:{dataset:{asset:'a'}}});
+  assert.equal(messages.length,2);assert.ok(messages.every(message=>/原图.*重试/.test(message)));
+});
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function bulkHarness(){
+  const {p,rt}=harness('wardrobe');
+  rt.api.request=require('../services/api').createApi(wx,rt.session,rt.context).request;
+  const posts=[],lookups=[];
+  let garment={id:'g',name:'外套',owners:[],state:'ready',version:1};
+  wx.request=o=>{
+    const path=new URL(o.url).pathname;
+    if(path.endsWith('/garments/bulk'))return posts.push(o);
+    if(path.includes('/wardrobe-operations/'))return lookups.push(o);
+    const data=path.endsWith('/members')?[{user_id:'u',role:'editor',status:'active'}]:
+      path.endsWith('/children')?[{id:'a',nickname:'豆豆'}]:
+      path.endsWith('/garments')?{items:[garment],total:1}:[];
+    o.success({statusCode:200,data});
+  };
+  const submit=state=>{
+    p.toggleBulk();p.setSelection(['g']);
+    p.openBulk({currentTarget:{dataset:{action:'state'}}});
+    p.state({currentTarget:{dataset:{key:state}}});
+    return p.applyBulk();
+  };
+  const receipt=post=>{
+    garment={...garment,version:post.data.items[0].expected_version+1,state:post.data.state};
+    return {operation_id:post.data.operation_id,status:'completed',results:[{id:'g',status:'success',garment}]};
+  };
+  const resume=async()=>{p.onHide();p.onShow();await tick();assert.equal(p.data.pendingOperation,true);};
+  p.onShow();await tick();
+  assert.equal(p.data.ready,true);
+  return {p,rt,posts,lookups,submit,receipt,resume};
+}
+
+test('a bulk receipt delivered after return from background updates the current wardrobe without a dead query button',async()=>{
+  const {p,rt,posts,lookups,submit,receipt,resume}=await bulkHarness();
+  const sending=submit('washing');
+  await resume();
+  posts[0].success({statusCode:200,data:receipt(posts[0])});
+  await sending;await tick();
+  assert.equal(rt.session.read('f','wardrobe-pending'),undefined);
+  assert.equal(p.data.pendingOperation,false);
+  assert.equal(p.data.bulkResult.operation_id,posts[0].data.operation_id);
+  assert.equal(p.data.items[0].state,'washing');
+  assert.equal(lookups.length,0);
+});
+
+for(const late of ['success','rejected'])test('late bulk POST '+late+' cannot erase a newer timed-out operation',async()=>{
+  const {p,rt,posts,lookups,submit,receipt,resume}=await bulkHarness();
+  const sending=submit('washing');
+  await resume();
+  const recovering=p.queryBulk(),first=receipt(posts[0]);
+  lookups[0].success({statusCode:200,data:first});await recovering;await tick();
+  const newer=submit('ready');
+  assert.equal(posts.length,2);
+  if(late==='success')posts[0].success({statusCode:200,data:first});
+  else posts[0].success({statusCode:409,data:{error:{code:'VERSION_CONFLICT'}}});
+  await sending;
+  posts[1].fail({});await newer;
+  assert.equal(p.data.pendingOperation,true);
+  assert.deepEqual(rt.session.read('f','wardrobe-pending'),posts[1].data);
+  const lookup=p.queryBulk();
+  assert.ok(lookups[1].url.endsWith('/wardrobe-operations/'+posts[1].data.operation_id));
+  lookups[1].success({statusCode:200,data:receipt(posts[1])});await lookup;
+  assert.equal(p.data.bulkResult.operation_id,posts[1].data.operation_id);
+  assert.equal(posts.length,2);
+});
+
+for(const method of ['queryBulk','resolveBulk'])test('late '+method+' cannot replace a newer completed bulk operation',async()=>{
+  const {p,rt,posts,lookups,submit,receipt,resume}=await bulkHarness();
+  const sending=submit('washing');
+  posts[0].fail({});await sending;
+  p.closeBulk();
+  const old=p[method]();
+  await resume();
+  const retry=p.queryBulk(),first=receipt(posts[0]);
+  lookups[1].success({statusCode:200,data:first});await retry;await tick();
+  const newer=submit('ready');
+  posts[1].success({statusCode:200,data:receipt(posts[1])});await newer;await tick();
+  lookups[0].success({statusCode:200,data:first});await old;
+  assert.equal(rt.session.read('f','wardrobe-result').operation_id,posts[1].data.operation_id);
+  assert.equal(p.data.bulkResult.operation_id,posts[1].data.operation_id);
+});
+
+test('a bulk response with another operation id leaves the original request available to verify',async()=>{
+  const {p,rt,posts,submit,receipt}=await bulkHarness();
+  const sending=submit('washing');
+  posts[0].success({statusCode:200,data:{...receipt(posts[0]),operation_id:'different'}});
+  await sending;
+  assert.equal(p.data.pendingOperation,true);
+  assert.deepEqual(rt.session.read('f','wardrobe-pending'),posts[0].data);
+  assert.equal(rt.session.read('f','wardrobe-result'),undefined);
+});
+
+for(const method of ['queryBulk','resolveBulk'])test(method+' consumes a matching receipt that arrived after a different page loaded',async()=>{
+  const {p,posts,lookups,submit,receipt}=await bulkHarness();
+  const sending=submit('washing');
+  p.onUnload();
+  const next={...p,data:structuredClone(p.data)};
+  next.onShow();await tick();
+  assert.equal(next.data.pendingOperation,true);
+  posts[0].success({statusCode:200,data:receipt(posts[0])});await sending;
+  await next[method]();
+  assert.equal(next.data.pendingOperation,false);assert.equal(next.data.error,'');
+  assert.equal(next.data.bulkResult.operation_id,posts[0].data.operation_id);
+  assert.equal(lookups.length,0);
+});
+
+for(const outcome of ['offline','unknown'])test('a completed bulk POST supersedes an overlapping '+outcome+' receipt query',async()=>{
+  const {p,posts,lookups,submit,receipt,resume}=await bulkHarness();
+  const sending=submit('washing');
+  await resume();
+  const querying=p.queryBulk(),first=receipt(posts[0]);
+  posts[0].success({statusCode:200,data:first});await sending;
+  if(outcome==='offline')lookups[0].fail({});
+  else lookups[0].success({statusCode:200,data:{operation_id:first.operation_id,status:'unknown'}});
+  await querying;await tick();
+  assert.equal(p.data.error,'');
+  assert.equal(p.data.pendingOperation,false);
+  assert.equal(p.data.bulkResult.operation_id,first.operation_id);
+  assert.equal(p.data.items[0].state,'washing');
+});
+
+test('a server discard also removes its unconfirmed candidate count before refresh recovers',async()=>{
+  const {p,rt,discard}=registeredPhoto();
+  p.update({...p.data.batch,candidates:[{item_id:'i',id:'candidate'}]});
+  assert.equal(p.data.candidateCount,1);
+  rt.intake.get=async()=>{throw new Error('offline');};
+  await discard();
+  assert.equal(p.data.candidateCount,0);
+});

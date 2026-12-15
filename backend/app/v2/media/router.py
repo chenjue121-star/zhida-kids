@@ -37,7 +37,7 @@ async def upload(fid: int, bid: int, iid: int, request: Request, user=Depends(cu
     require_current_consent(db, user, request.app.state.settings, guardian=True)
     service.get_batch(db, fid, bid, user)
     service.require_item(service.get_item(db, bid, iid))
-    user_id = user.id
+    user_id, consent_generation = user.id, user.consent_generation
     db.rollback()
     max_bytes = request.app.state.settings.upload_max_bytes
     raw = bytearray()
@@ -51,6 +51,8 @@ async def upload(fid: int, bid: int, iid: int, request: Request, user=Depends(cu
     user = lock_active_user(db, user_id)
     family_access(db, fid, user, EDITORS, lock=True)
     require_current_consent(db, user, request.app.state.settings, guardian=True)
+    if consent_generation != user.consent_generation:
+        fail(409, 'CONSENT_CHANGED', '上传期间授权已变化，请重新上传照片')
     batch = service.get_batch(db, fid, bid, user, lock=True)
     item = service.get_item(db, bid, iid, lock=True)
     service.require_item(item)

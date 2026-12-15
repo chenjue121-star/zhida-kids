@@ -21,9 +21,9 @@ Page(definePage({
    if(child && child.id!==id)selectChild(child.id);
    this.setData({
     child:child?{...child,ageLabel:ageLabel(child)}:null,
-    childIndex:Math.max(0,env.children.indexOf(child)),
-    pendingOperation:!!env.rt.session.read(env.f,'wardrobe-pending')
+    childIndex:Math.max(0,env.children.indexOf(child))
    });
+   this.syncPendingBulk();
    // Selecting a fallback child invalidates the outer request's context.
    return this.readWardrobe(child,false);
   });
@@ -112,13 +112,41 @@ Page(definePage({
  toggleResult(){this.setData({bulkExpanded:!this.data.bulkExpanded});},
  describeResult(result){const names=getRuntime().session.read(this.familyId,'wardrobe-operation-names')||{};return {...result,failedCount:(result.results||[]).filter(r=>r.status==='failed').length,results:(result.results||[]).map(r=>({...r,name:r.garment?.name || r.name || this.data.items.find(g=>g.id===r.id)?.name || names[r.id] || '衣物 '+r.id}))};},
  showResult(result){const display=this.describeResult(result);getRuntime().session.write(this.familyId,'wardrobe-result',display);this.setData({bulkResult:display,bulkExpanded:!!display.failedCount});},
- applyBulk(){if(!this.data.writable || this.data.busy || this.data.pendingOperation || this.data.selected.length>100 || !this.data.selected.length || this.data.bulkAction==='state' && !this.data.targetState)return;return this.run(async valid=>{const targets=this.data.items.filter(g=>this.data.selected.includes(g.id));getRuntime().session.write(this.familyId,'wardrobe-operation-names',Object.fromEntries(targets.map(g=>[g.id,g.name])));const items=targets.map(g=>({id:g.id,expected_version:g.version}));let result;try{result=await getRuntime().wardrobe.bulk(this.familyId,this.data.bulkAction,items,this.data.targetState);}
-   finally{if(valid())this.setData({pendingOperation:!!getRuntime().session.read(this.familyId,'wardrobe-pending')});}
-   if(!valid())return;this.showResult(result);const failed=result.results.filter(r=>r.status==='failed' && !['FORBIDDEN','VERSION_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(r.error && r.error.code)).map(r=>r.id);this.setSelection(failed);if(!failed.length){this.setData({bulkSheet:false,bulkMode:false});this.reload();}},true);},
+ syncPendingBulk(){
+  this._pendingBulkId=getRuntime().session.read(this.familyId,'wardrobe-pending')?.operation_id;
+  this.setData({pendingOperation:!!this._pendingBulkId});
+ },
+ async trackBulk(request,valid){
+  const {session}=getRuntime(),generation=session.generation(),f=this.familyId;
+  const id=session.read(f,'wardrobe-pending')?.operation_id;
+  try{return await request;}
+  finally{
+   if(valid())this.syncPendingBulk();
+   // onShow may have read the pending operation before the old request finished.
+   else if(id && id===this._pendingBulkId && this._visible && !this.data.busy &&
+     generation===session.generation() && session.read('_','family')===f && session.canEdit(f) &&
+     !session.read(f,'wardrobe-pending'))this.reload();
+  }
+ },
+ applyBulk(){
+  if(!this.data.writable || this.data.busy || this.data.pendingOperation || this.data.selected.length>100 ||
+    !this.data.selected.length || this.data.bulkAction==='state' && !this.data.targetState)return;
+  return this.run(async valid=>{
+   const rt=getRuntime(),targets=this.data.items.filter(g=>this.data.selected.includes(g.id));
+   rt.session.write(this.familyId,'wardrobe-operation-names',Object.fromEntries(targets.map(g=>[g.id,g.name])));
+   const items=targets.map(g=>({id:g.id,expected_version:g.version}));
+   const result=await this.trackBulk(rt.wardrobe.bulk(this.familyId,this.data.bulkAction,items,this.data.targetState),valid);
+   if(!valid())return;
+   this.showResult(result);
+   const failed=result.results.filter(r=>r.status==='failed' && !['FORBIDDEN','VERSION_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(r.error && r.error.code)).map(r=>r.id);
+   this.setSelection(failed);
+   if(!failed.length){this.setData({bulkSheet:false,bulkMode:false});this.reload();}
+  },true);
+ },
  async refreshItems(valid){const rt=getRuntime(),generation=rt.session.generation(),readEpoch=this._readEpoch,filters=this.filters(this.data.child && this.data.child.id),query=JSON.stringify(filters);const current=()=>valid() && readEpoch===this._readEpoch && query===JSON.stringify(this.filters(this.data.child && this.data.child.id));try{const result=await rt.wardrobe.list(this.familyId,filters);if(current()){this.setData({items:result.items.map(forms.display),total:result.total,nextCursor:result.next_cursor});this.syncFilters();this.setSelection(this.data.selected);this.loadImages(current);}}catch(e){if(this.handleAccessError(e,generation))return;if(current())this.setData({error:'原操作已核实，当前衣橱暂未刷新，请重新读取。'});}},
  recoveredResult(result,valid){this.showResult(result);this.setData({pendingOperation:false,error:''});const failed=(result.results||[]).filter(r=>r.status==='failed' && !['FORBIDDEN','VERSION_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(r.error && r.error.code)).map(r=>r.id);this.setSelection(failed);if(!failed.length)this.setData({bulkMode:false,bulkSheet:false});this.refreshItems(valid);},
- queryBulk(){if(!this.data.writable)return;return this.run(async valid=>{const result=await getRuntime().wardrobe.queryBulk(this.familyId);if(valid())this.recoveredResult(result,valid);},true);},
- resolveBulk(){if(!this.data.writable)return;return this.run(async valid=>{const result=await getRuntime().wardrobe.resolveBulk(this.familyId);if(valid())this.recoveredResult(result,valid);},true);},
+ queryBulk(){if(!this.data.writable)return;return this.run(async valid=>{const result=await this.trackBulk(getRuntime().wardrobe.queryBulk(this.familyId,this._pendingBulkId),valid);if(valid())this.recoveredResult(result,valid);},true);},
+ resolveBulk(){if(!this.data.writable)return;return this.run(async valid=>{const result=await this.trackBulk(getRuntime().wardrobe.resolveBulk(this.familyId,this._pendingBulkId),valid);if(valid())this.recoveredResult(result,valid);},true);},
  onEditRevoked(){this.setData({batches:[],selected:[],selectedItems:[],selectedSharedCount:0,bulkMode:false,bulkSheet:false,addSheet:false,draftSheet:false});},
  addChild(){if(this.data.writable)navigate('child-edit');}
 }));

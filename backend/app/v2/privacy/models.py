@@ -1,4 +1,5 @@
 from sqlalchemy import Boolean, CheckConstraint, Column, DateTime, ForeignKey, JSON, String, UniqueConstraint, event
+from sqlalchemy.dialects import mysql
 
 from app.v2.core.clock import utcnow
 from app.v2.core.database import Base, ID
@@ -9,7 +10,8 @@ class PrivacyConsent(Base):
     __table_args__ = (UniqueConstraint('user_id', 'version'),)
     id = Column(ID, primary_key=True, autoincrement=True)
     user_id = Column(ID, ForeignKey('users.id'), nullable=False, index=True)
-    version = Column(String(40), nullable=False)
+    version = Column(String(40).with_variant(
+        mysql.VARCHAR(40, charset='utf8mb4', collation='utf8mb4_bin'), 'mysql'), nullable=False)
     accepted = Column(Boolean, nullable=False, default=False)
     guardian_accepted = Column(Boolean, nullable=False, default=False)
     accepted_at = Column(DateTime)

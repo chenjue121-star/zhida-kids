@@ -697,3 +697,28 @@ sys.modules['app.v2.media.storage'] = types.SimpleNamespace(FileStorage=None)
                              capture_output=True, timeout=8)
     assert checked.returncode == int(not available)
     assert checked.stdout == b'checked\n'
+
+
+@pytest.mark.parametrize('metric,bad_value,issue,unknown', [
+    ('worker_available', False, 'worker_unavailable', 'worker_unknown'),
+    ('renewal_timer', False, 'renewal_timer', 'renewal_timer_unknown'),
+    ('renewal_service', False, 'renewal_result', 'renewal_result_unknown'),
+    ('queue_age_seconds', 800, 'queue_wait', 'queue_unknown'),
+    ('disk_free_percent', 8, 'disk_space', 'disk_unknown'),
+    ('inode_free_percent', 8, 'inode_space', 'inode_unknown'),
+    ('tls_days_remaining', 10, 'tls_expiry', 'tls_unknown'),
+])
+def test_unknown_sample_preserves_prior_incident_until_confirmed_recovery(metric, bad_value, issue, unknown):
+    m = module()
+    bad = {**sample(), metric: bad_value}
+    missing = {**sample(), metric: None}
+    state = m.advance(m.new_state(), bad, NOW)
+    for step in (1, 2):
+        state = m.validate_state(m.advance(state, missing, NOW + step))
+        assert state['sample'][metric] is None
+        assert state['issues'].get(issue) == 'critical' and unknown in state['issues']
+    state = m.advance(state, bad, NOW + 3)
+    assert [e['severity'] for e in state['events'] if e['code'] == issue] == ['critical']
+    state = m.advance(state, sample(), NOW + 4)
+    assert not state['issues']
+    assert state['events'][-1] == {'time': NOW + 4, 'code': issue, 'severity': 'recovered'}

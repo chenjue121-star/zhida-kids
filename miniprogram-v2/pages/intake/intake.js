@@ -10,15 +10,30 @@ Page(definePage({
  onUnload(){this.onHide();},
  local(){return getRuntime().session.read(this.familyId,'intake-local:'+this.batchId)||[];},
  store(photos){getRuntime().session.write(this.familyId,'intake-local:'+this.batchId,photos);},
+ pruneDiscarded(items){
+  const locals=this.local();
+  const discarded=new Map(items.filter(i=>i.discarded && i.source!=='manual').map(i=>[i.client_id,i.id]));
+  const removed=[],keep=[];
+  for(const photo of locals){
+   const id=discarded.get(photo.client_id);
+   if(id && (!photo.item_id || photo.item_id===id))removed.push(photo);
+   else keep.push(photo);
+  }
+  if(!removed.length)return locals;
+  // Drop references before checking whether another batch needs the same saved file.
+  this.store(keep);
+  for(const photo of removed)getRuntime().media.discardLocal(this.familyId,photo);
+  return keep;
+ },
  update(batch){
   this._imageToken=(this._imageToken||0)+1;const prior=new Map(this.data.photos.map(p=>[p.item_id||p.client_id,p]));
-  const locals=this.local(),items=batch.items||[],candidates=batch.candidates||[],photoItems=items.filter(i=>i.source!=='manual'&&!i.discarded);
+  const items=batch.items||[],locals=this.pruneDiscarded(items),candidates=batch.candidates||[],photoItems=items.filter(i=>i.source!=='manual'&&!i.discarded);
   const byClient=new Map(items.map(i=>[i.client_id,i]));
   const localIds=new Set(locals.map(p=>p.client_id));
   let changed=false;
   const reconciled=locals.map(p=>{
    const item=byClient.get(p.client_id);
-   if(!item || !item.discarded && !item.asset_id)return p;
+   if(!item || item.discarded || !item.asset_id)return p;
    if(p.asset_id===item.asset_id && !!p.discarded===!!item.discarded)return p;
    changed=true;
    return {...p,item_id:item.id,asset_id:item.asset_id,status:item.status,discarded:!!item.discarded,error:item.error||''};
@@ -60,7 +75,6 @@ Page(definePage({
  retry(e){if(!this.data.writable)return;const photo=this.data.photos.find(p=>p.client_id===e.currentTarget.dataset.client);if(photo && !photo.asset_id){this.store(this.local().map(p=>p.client_id===photo.client_id?{...p,status:'local',error:''}:p));this.pump();return;}const id=e.currentTarget.dataset.id;if(id)return this.run(async valid=>{await getRuntime().intake.retry(this.familyId,this.batchId,id);if(valid())this.refresh();},true);},
  manual(e){if(!this.data.writable)return;return this.run(async valid=>{await this.ensureBatch();let itemId=e.currentTarget.dataset.id;if(!itemId){const rt=getRuntime(),key=rt.session.mutationKey(this.familyId,'manual-item:'+this.batchId,{source:'manual'});const item=await rt.intake.item(this.familyId,this.batchId,{client_id:key,source:'manual'});itemId=item.id;rt.session.completeMutation(this.familyId,'manual-item:'+this.batchId);}if(valid())navigate('garment-edit','?batch='+encodeURIComponent(this.batchId)+'&item='+encodeURIComponent(itemId));},true);},
  confirm(){if(this.data.writable && this.batchId)navigate('intake-confirm','?batch='+encodeURIComponent(this.batchId));},
- preview(e){const id=e.currentTarget.dataset.asset;if(id)return this.run(()=>getRuntime().media.preview(this.familyId,id,{draft:true}),false,{background:true});const path=e.currentTarget.dataset.path;if(path)wx.previewImage({current:path,urls:[path]});},
  async discardLocal(e){
   if(!this.data.writable || this.data.busy)return;
   const client=e.currentTarget.dataset.client;
@@ -73,6 +87,23 @@ Page(definePage({
   getRuntime().media.discardLocal(this.familyId,photo);
   this.update(this.data.batch);
  },
- async discard(e){if(!this.data.writable)return;const id=e.currentTarget.dataset.id;const photo=this.data.photos.find(p=>p.item_id===id)||this.data.manualDrafts.find(p=>p.item_id===id);if(!photo || !await confirmation(photo.source==='manual'?'放弃这次手动补充':'放弃这张照片','对应的未入库候选会停止处理，已经入库的衣物会保留。'))return;return this.run(async valid=>{await getRuntime().intake.discardItem(this.familyId,this.batchId,id,photo.version);if(valid())this.refresh();},true);},
+ async discard(e){
+  if(!this.data.writable || this.data.busy)return;
+  const id=e.currentTarget.dataset.id;
+  const photo=this.data.photos.find(p=>p.item_id===id)||this.data.manualDrafts.find(p=>p.item_id===id);
+  if(!photo || !await confirmation(photo.source==='manual'?'放弃这次手动补充':'放弃这张照片','对应的未入库候选会停止处理，已经入库的衣物会保留。'))return;
+  return this.run(async valid=>{
+   const rt=getRuntime(),generation=rt.session.generation(),batchId=this.batchId;
+   const item=await rt.intake.discardItem(this.familyId,batchId,id,photo.version);
+   if(generation!==rt.session.generation() || this.batchId!==batchId || !rt.session.canEdit(this.familyId))return;
+   // The server may have confirmed the discard just as the user left the page.
+   if(!valid()){this.pruneDiscarded([item]);return;}
+   const batch=this.data.batch;
+   const items=batch.items.map(i=>i.id===id?item:i);
+   const candidates=(batch.candidates||[]).filter(c=>c.item_id!==id).concat(item.candidates||[]);
+   this.update({...batch,items,candidates});
+   await this.refresh();
+  },true);
+ },
  onEditRevoked(){this.stopProgress();this._imageToken=(this._imageToken||0)+1;this.setData({batch:null,photos:[],visiblePhotos:[],photoPage:0,photoPages:1,manualDrafts:[],candidateCount:0,photoCount:0,ready:false});},back(){wx.navigateBack();}
 }));

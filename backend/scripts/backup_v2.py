@@ -28,7 +28,8 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.v2.core.schema import SCHEMA_REVISION
-from app.v2.release.rehearsal import database_fingerprint
+from app.v2.media.storage import is_upload_temporary
+from app.v2.release.rehearsal import database_fingerprint, legacy_upload_warning
 
 
 def _path(value):
@@ -222,7 +223,7 @@ _ASSET_QUERY = 'SELECT object_key, sha256 FROM media_assets'
 
 def _check_media(rows, files):
     # Compare only against the validated bundle inventory. Never open a path
-    # supplied by a database row. Unreferenced files are still backed up.
+    # supplied by a database row. Keep unreferenced assets, excluding staging files.
     for key, digest in rows:
         entry = files.get('media/' + key) if isinstance(key, str) else None
         if entry is None or entry['sha256'] != digest:
@@ -286,7 +287,8 @@ def backup(env_file, output_dir, *, writes_paused=False, mysqldump='mysqldump', 
         else:
             _mysql_dump(url, bundle / database_name, mysqldump, timeout)
         for relative, (source, _) in before.items():
-            _copy(source, bundle / 'media' / relative)
+            if not is_upload_temporary(relative):
+                _copy(source, bundle / 'media' / relative)
         after = _inventory(media_root)
         if {name: state for name, (_, state) in before.items()} != {name: state for name, (_, state) in after.items()}:
             raise ValueError('Media inventory changed during backup; pause all writes and retry')
@@ -372,9 +374,9 @@ def restore_stage(bundle_dir, output_dir):
         (restored / 'media').mkdir(mode=0o700)
         for relative in (*manifest['files'], 'manifest.json'):
             _copy(bundle / relative, restored / relative)
-        verify(restored)
+        staged = verify(restored)
         return {'engine': manifest['engine'], 'files_verified': len(manifest['files']),
-                'database_imported': False, 'production_restored': False}
+                'database_imported': False, 'production_restored': False, **legacy_upload_warning(staged)}
     except BaseException:
         if restored.is_dir() and not restored.is_symlink():
             shutil.rmtree(restored)

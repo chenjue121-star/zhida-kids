@@ -35,6 +35,7 @@ class RecognitionAttempt(Base):
     id = Column(ID, primary_key=True, autoincrement=True)
     item_id = Column(ID, ForeignKey('intake_items.id'), nullable=False, index=True)
     generation = Column(Integer, nullable=False)
+    consent_generation = Column(Integer, nullable=False, default=0, server_default='0')
     status = Column(String(20), nullable=False, default='queued', index=True)
     claim_token = Column(String(64))
     lease_until = Column(DateTime)

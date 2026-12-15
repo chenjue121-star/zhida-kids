@@ -78,6 +78,15 @@ def reserve_provider_call(db, family_id, attempt, now, settings=None):
 
 def enforce_storage_limit(db, family_id, storage, content_size, settings=None, *, object_key=None):
     settings = configured(db, settings)
+    try:
+        total, reused = _storage_usage(db, family_id, storage, object_key)
+    except OSError:
+        fail(503, 'STORAGE_SCAN_FAILED', '暂时无法核对家庭照片空间，请稍后重试')
+    if not reused and total + content_size > getattr(settings, 'family_storage_max_bytes', STORAGE_MAX_BYTES):
+        fail(413, 'FAMILY_STORAGE_LIMIT', '家庭照片空间已满，请清理不需要的照片后重试')
+
+
+def _storage_usage(db, family_id, storage, object_key):
     # Older installations have no byte ledger. Backfill only missing entries;
     # a missing file consumes no new disk space, while unsafe paths fail closed.
     rows = db.execute(select(MediaAsset, MediaAssetSize).outerjoin(
@@ -95,14 +104,16 @@ def enforce_storage_limit(db, family_id, storage, content_size, settings=None, *
         total += size.size_bytes
     # Include legacy/crash orphans so a run of failed uploads cannot bypass
     # the disk ceiling during the GC grace period.
-    increment = content_size
-    if hasattr(storage, 'objects'):
-        objects = list(storage.objects(family_id=family_id))
-        total = sum(obj.size_bytes for obj in objects)
-        if any(obj.object_key == object_key for obj in objects):
-            increment = 0
-    if increment and total + increment > getattr(settings, 'family_storage_max_bytes', STORAGE_MAX_BYTES):
-        fail(413, 'FAMILY_STORAGE_LIMIT', '家庭照片空间已满，请清理不需要的照片后重试')
+    if not hasattr(storage, 'objects'):
+        return total, False
+    # A crash between link and unlink leaves two names for one physical file.
+    files = {}
+    reused = False
+    for obj in storage.objects(family_id=family_id):
+        files[obj.device, obj.inode] = obj.size_bytes
+        if obj.object_key == object_key:
+            reused = True
+    return sum(files.values()), reused
 
 
 def record_asset_size(db, asset_id, size_bytes):

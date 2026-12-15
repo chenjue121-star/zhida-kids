@@ -8,14 +8,17 @@ Page(definePage({
     this._visible=true; this.setData({busy:false});
     if (!requireLogin()) return;
     if (!this.familyId) return navigate('families','',true);
-    const {session}=getRuntime();
-    if(this._owner && this._owner!==session.user().id){
+    const {session}=getRuntime(),login=session.loginGeneration(),owner=session.user().id+':'+login;
+    if(this._leftLogin===login)return navigate('families','',true);
+    if(this._owner && this._owner!==owner){
       this.setData({ready:false,family:null,members:[],invitation:null,pendingAction:null});
       return navigate('families','',true);
     }
-    this._owner=session.user().id;
+    this._owner=owner;
+    if(this._pendingLogin===login)this.setData({busy:true});
     selectFamily(this.familyId);return this.reload();
   },
+  onUnload(){this.onHide();this._unloaded=true;},
   path() { return '/families/'+encodeURIComponent(this.familyId); },
   reload() {
     this.setData({ready:false});
@@ -59,17 +62,35 @@ Page(definePage({
     return invitation ? {title:'邀请你加入'+this.data.family.name,path:'/pages/invitation/invitation?token='+encodeURIComponent(invitation.token)} :
       {title:'智搭',path:'/pages/login/login'};
   },
-  revoke() {
-    if(!this.data.invitation || this.data.role!=='admin' || !this.data.ready || this.data.busy)return;
-    return this.run(async valid=>{
-      try {
-        await getRuntime().api.request(this.path()+'/invitations/'+encodeURIComponent(this.data.invitation.invitation_id),{method:'DELETE'});
-        if(valid())this.setData({invitation:null,invitationNote:'邀请已撤销，原链接不再有效。'});
-      } catch(e) {
-        if(e.code!=='INVITATION_USED')throw e;
-        if(valid())this.setData({invitation:null,invitationNote:'家人已加入，无法撤销这份邀请。可在成员列表中管理权限。'});
+  // Leaving and revoking stay bound to this login across hide/show and child changes.
+  runForLogin(work){
+    return this.run(async()=>{
+      const {session}=getRuntime(),login=session.loginGeneration();
+      this._pendingLogin=login;
+      try{await work(login);}
+      finally{
+        if(this._pendingLogin===login){
+          this._pendingLogin=null;
+          if(!this._unloaded && session.loginGeneration()===login)this.setData({busy:false});
+        }
       }
     },true);
+  },
+  revoke() {
+    if(!this.data.invitation || this.data.role!=='admin' || !this.data.ready || this.data.busy)return;
+    const {api,session}=getRuntime(),id=this.data.invitation.invitation_id;
+    return this.runForLogin(async login=>{
+      let invitationNote='邀请已撤销，原链接不再有效。';
+      try {
+        await api.request(this.path()+'/invitations/'+encodeURIComponent(id),{method:'DELETE',identityOnly:true});
+      } catch(e) {
+        if(e.code!=='INVITATION_USED')throw e;
+        invitationNote='家人已加入，无法撤销这份邀请。可在成员列表中管理权限。';
+      }
+      if(!this._unloaded && session.loginGeneration()===login && this.data.invitation?.invitation_id===id){
+        this.setData({invitation:null,invitationNote});
+      }
+    });
   },
   activeAdmins(){return this.data.members.filter(m=>m.role==='admin' && m.status!=='inactive').length;},
   changeRole(e) {
@@ -95,6 +116,21 @@ Page(definePage({
   },
   closeAction(){if(!this.data.busy)this.setData({pendingAction:null});},
   noop(){},
+  async leaveFamily(login){
+    const {api,session}=getRuntime(),family=this.familyId,generation=session.generation();
+    // Returning to the child list may change context before the server commits.
+    await api.request(this.path()+'/leave',{method:'POST',identityOnly:true});
+    if(session.loginGeneration()!==login)return;
+    const selected=session.read('_','family')===family;
+    session.clearFamily(family);
+    if(!this._unloaded){
+      this._leftLogin=login;
+      this.setData({ready:false,pendingAction:null,family:null,members:[],invitation:null});
+    }
+    if(!selected || session.generation()!==generation)return;
+    if(this._unloaded)return wx.reLaunch({url:'/pages/families/families'});
+    if(this._visible!==false)navigate('families','',true);
+  },
   async confirmAction(){
     const action=this.data.pendingAction;
     if(!action || !this.data.ready || !['admin','editor','viewer'].includes(this.data.role) || this.data.busy || this.data.conflict)return;
@@ -104,20 +140,16 @@ Page(definePage({
       const member=this.data.members.find(m=>m.id===action.memberId);
       if(!member || (member.role==='admin' && action.role!=='admin' && this.activeAdmins()<=1))return this.setData({pendingAction:null,actionError:'必须保留至少一位家庭管理员。'});
     }
-    await this.run(async valid=>{
-      const {api,session}=getRuntime();
+    if(action.type==='leave')await this.runForLogin(login=>this.leaveFamily(login));
+    else await this.run(async valid=>{
+      const {api}=getRuntime();
       if(action.type==='role')await api.request(this.path()+'/members/'+encodeURIComponent(action.memberId),
         {method:'PUT',data:{role:action.role,expected_family_version:this.data.family.version}});
       else if(action.type==='remove')await api.request(this.path()+'/members/'+encodeURIComponent(action.memberId),{method:'DELETE'});
-      else await api.request(this.path()+'/leave',{method:'POST'});
       if(!valid())return;
       this.setData({pendingAction:null});
-      if(action.type==='leave'){
-        session.clearFamily(this.familyId);
-        this.setData({ready:false,family:null,members:[],invitation:null});
-        navigate('families','',true);
-      }else await this.reload();
+      await this.reload();
     },true);
-    if(this.data.error)this.setData({pendingAction:null});
+    if(!this._unloaded && this.data.error)this.setData({pendingAction:null});
   }
 }));

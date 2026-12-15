@@ -37,6 +37,23 @@ async function loadImages(valid){
 // Poll reads only. A newer read, mutation, page exit or permission change
 // invalidates previously scheduled work. Never repeat a write automatically.
 const batchProgress={
+ preview(e){
+  const {asset,path}=e.currentTarget.dataset;
+  if(!asset && !path)return;
+  return this.run(async valid=>{
+   const {session,media}=getRuntime();
+   const fail=()=>{
+    if(valid() && session.canEdit(this.familyId))wx.showToast({title:'原图加载失败，请重试',icon:'none'});
+   };
+   try{
+    if(asset)await media.preview(this.familyId,asset,{draft:true,onFailure:fail});
+    else wx.previewImage({current:path,urls:[path],fail});
+   }catch(e){
+    if(['EDIT_ACCESS_REVOKED','FAMILY_ACCESS_REVOKED','STALE'].includes(e.code))throw e;
+    fail();
+   }
+  },false,{background:true});
+ },
  stopProgress(){
   clearTimeout(this._timer);this._timer=null;
   this._progressEpoch=(this._progressEpoch||0)+1;
