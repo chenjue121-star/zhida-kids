@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from uuid import uuid4
+import logging
+from time import monotonic
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -20,7 +22,24 @@ def install_errors(app):
     @app.middleware('http')
     async def request_id(request, call_next):
         request.state.request_id = uuid4().hex
-        response = await call_next(request)
+        started = monotonic()
+        response = None
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            if app.state.settings.env != 'production':
+                raise
+            # Starlette normally re-raises unexpected errors to the ASGI server,
+            # whose traceback may include SQL parameters or provider payloads.
+            response = await unexpected_error(request, exc)
+        finally:
+            route = request.scope.get('route')
+            logging.getLogger('zhida.http').info(
+                'http method=%s route=%s status=%s duration_ms=%.1f request_id=%s',
+                request.method, getattr(route, 'path', 'unmatched'),
+                response.status_code if response is not None else 500,
+                (monotonic() - started) * 1000, request.state.request_id,
+            )
         response.headers['X-Request-ID'] = request.state.request_id
         return response
 

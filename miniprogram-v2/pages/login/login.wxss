@@ -1,9 +1,11 @@
-.login-page {display:flex;flex-direction:column;align-items:center;text-align:center;background:linear-gradient(180deg,#eaf7ff 0%,#fff 55%)}
-.login-brand-row {display:flex;align-items:center;gap:8px;margin-top:35px}
-.login-logo {width:38px;height:38px;border-radius:10px;background:#e6f4e9;color:#2a8045;display:flex;align-items:center;justify-content:center;font-size:26px}
+.login-page {display:flex;flex-direction:column;align-items:center;text-align:center;background:#fff}
+.login-brand-row {display:flex;align-items:center;gap:8px;margin-top:24px}
+.login-logo {width:32px;height:32px;background:no-repeat center/contain;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6a3 3 0 1 1 5 2.2C12.6 9 12 9.6 12 11L3 17a1.1 1.1 0 0 0 .6 2h16.8a1.1 1.1 0 0 0 .6-2l-9-6' fill='none' stroke='%23206d3b' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
 .login-brand {margin:0;font-size:27px}
-.login-illustration {width:100%;max-width:330px;height:265px;margin:32px 0 8px}
-.login-title {font-size:25px;font-weight:750}
+.login-illustration {width:100%;max-width:330px;height:210px;margin:24px 0 12px}
+.login-title {font-size:23px;font-weight:750}
 .login-page .subtitle {font-size:14px;max-width:270px}
-.login-page .section {border:0;width:100%;padding-top:0;margin-top:35px}
+.login-page .section {border:0;width:100%;padding-top:0;margin-top:24px}
 .login-page .section button.primary {width:100%}
+.login-page button.link {width:100%;text-align:center;font-size:14px;margin-top:8px}
+@media (max-height:600px) {.login-illustration {height:135px;margin:12px 0}.login-brand-row {margin-top:4px}}

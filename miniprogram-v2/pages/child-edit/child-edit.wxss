@@ -28,8 +28,8 @@
 .child-editor .section > .actions button {max-width:100%}
 .child-editor > button.link {display:block;margin:22px auto 0;text-align:center}
 .editor-sheet-mask {position:fixed;inset:0;z-index:20;display:flex;align-items:flex-end;background:rgba(22,29,38,.5)}
-.editor-sheet {width:100%;padding:28px 20px calc(22px + env(safe-area-inset-bottom));border-radius:16px 16px 0 0;background:#fff}
-.editor-sheet-title {font-size:18px;font-weight:750}
+.editor-sheet {width:100%;max-height:90vh;overflow:auto;padding:28px 20px calc(22px + env(safe-area-inset-bottom));border-radius:16px 16px 0 0;background:#fff}
+.editor-sheet-title {overflow-wrap:anywhere;font-size:18px;font-weight:750}
 .editor-sheet-copy {margin:9px 0 22px;color:#5c6f83;font-size:14px;line-height:1.6}
 .editor-sheet button {width:100%;margin-top:12px}
 .editor-sheet-cancel {background:#fff;color:#4c6072}
@@ -37,30 +37,38 @@
 .child-editor-head {gap:10px;min-height:72px;padding:0;border-color:#e6ece7}
 .child-editor-initial {width:40px;height:40px;font-size:15px}
 .child-editor-name {font-size:14px;font-weight:700;line-height:1.25}
-.child-editor-age {margin-top:4px;color:#788a80;font-size:11px;line-height:1.25}
+.child-editor-age {margin-top:4px;color:#54697d;font-size:13px;line-height:1.25}
 .child-editor .section {margin:17px 0 0;padding:0;border:0}
-.child-editor .section-title {margin:0 0 5px;color:#385442;font-size:12px;font-weight:800}
+.child-editor .section-title {margin:0 0 5px;color:#172438;font-size:16px;font-weight:800}
 .child-editor .basic-section .field {min-height:45px;gap:8px;padding:0;border-color:#e8ede9}
-.child-editor .basic-section .field-label {width:84px;color:#2e4437;font-size:13px;font-weight:600}
-.child-editor .basic-section input,.child-editor .basic-section .picker {height:44px;min-height:44px;border:0;border-radius:0;background:transparent;font-size:13px;text-align:right;color:#394b3f}
+.child-editor .basic-section .field-label {width:90px;color:#172438;font-size:14px;font-weight:600}
+.child-editor .basic-section input,.child-editor .basic-section .picker {height:44px;min-height:44px;border:0;border-radius:0;background:transparent;font-size:15px;text-align:right;color:#394b3f}
 .child-editor .basic-section .picker {padding:11px 20px 11px 0}
 .child-editor .basic-section .picker::after {right:4px;top:17px;width:6px;height:6px}
 .child-editor .basic-section .measurements {gap:4px}
-.child-editor .basic-section .measurements .picker {padding-right:14px;font-size:12px}
+.child-editor .basic-section .measurements .picker {padding-right:14px;font-size:14px}
 .child-editor .basic-section .measurements .picker::after {right:2px}
 .measurement-summary {display:flex;align-items:center;gap:10px;min-height:72px;border-bottom:1px solid #e8ede9}
 .measurement-value {display:flex;flex-direction:column;min-width:84px}
-.measurement-value > text:first-child {color:#7a8a7d;font-size:11px}
+.measurement-value > text:first-child {color:#54697d;font-size:13px}
 .measurement-number {margin-top:3px;color:#203029;font-size:15px;font-weight:750}
-.measurement-toggle {margin-left:auto;padding:0 2px;min-height:44px;background:transparent;color:#2e884d;font-size:12px}
-.measurement-date {margin-top:6px;color:#91a096;font-size:10px}
+.measurement-toggle {min-width:54px;margin-left:auto;padding:0 2px;min-height:44px;background:transparent;color:#267a42;font-size:14px}
+.measurement-date {margin-top:6px;color:#54697d;font-size:13px}
 .measurement-form {margin-top:16px;padding:12px;border:1px solid #e2ebe3;border-radius:8px;background:#f9fbf8}
-.measurement-form .field-label {font-size:12px}
+.measurement-form .field-label {font-size:14px}
 .measurement-form button {width:100%}
 .preference-entry {display:flex;align-items:center;justify-content:space-between;width:100%;min-height:45px;padding:0;border-radius:0;border-bottom:1px solid #e8ede9;background:#fff;font-size:13px;font-weight:600;color:#2e4437}
-.preference-entry text:last-child {color:#2e884d;font-size:12px;font-weight:600}
+.preference-entry text:last-child {color:#267a42;font-size:14px;font-weight:600}
 .editor-save {margin-top:28px}
 .editor-save button {width:100%;min-height:47px}
 .editor-danger {display:flex;justify-content:center;margin-top:12px}
-.editor-danger button {font-size:12px;color:#ac5653}
-.child-editor > button.link {margin-top:12px;font-size:12px}
+.editor-danger button {font-size:14px;color:#ac5653}
+.child-editor > button.link {margin-top:12px;font-size:14px}
+.child-editor .age-switch {width:100%;text-align:right;font-size:14px;color:#267a42}
+@media (max-width:360px) {
+  .child-editor .basic-section .field {flex-wrap:wrap;gap:0}
+  .child-editor .basic-section .field > .measurements {flex-basis:100%;padding-bottom:4px;gap:12px}
+  .child-editor .basic-section .field-label {width:88px}
+  .child-editor .basic-section .field > .measurements .picker {text-align:left}
+  .measurement-value {min-width:76px}
+}

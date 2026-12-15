@@ -8,7 +8,8 @@
     <view class="invite-from">{{preview.inviter_name || '家庭管理员'}}邀请你加入</view>
     <view class="invite-family">{{preview.family_name}}</view>
     <view class="invite-role"><text>加入后的权限</text><text>{{preview.roleLabel}}</text></view>
-    <view class="meta invite-expiry">有效期至 {{preview.expires_at}}</view>
+    <view class="meta invite-expiry">{{preview.role === 'viewer' ? '只能查看家庭资料、衣橱与搭配。' : '可以修改宝贝档案、衣橱和搭配。'}}</view>
+    <view class="meta invite-expiry">有效期至 {{preview.expiryLabel}}</view>
     <view class="actions"><button class="primary" bindtap="accept" disabled="{{!ready || busy}}" loading="{{busy}}">确认加入家庭</button></view>
   </view>
   <button wx:if="{{!unavailable}}" class="link" bindtap="cancel" disabled="{{busy}}">暂不加入，返回我的家庭</button>

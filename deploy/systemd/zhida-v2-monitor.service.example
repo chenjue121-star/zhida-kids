@@ -1,0 +1,22 @@
+# PREPARATION ONLY: review/install a pinned script and confirmed config first.
+# No transport is configured or tested. Do not enable from this example alone.
+[Unit]
+Description=Zhida local aggregate monitor (delivery disabled)
+After=docker.service nginx.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=zhida-v2-monitor
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I /opt/zhida/tools/monitor-production.py --config /etc/zhida/monitor.v2.json --sample
+TimeoutStartSec=25s
+KillMode=control-group
+SuccessExitStatus=1
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zhida-v2-monitor
+PrivateTmp=true

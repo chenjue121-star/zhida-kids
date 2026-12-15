@@ -73,3 +73,20 @@ test('home empty state does not show outfit warnings or unavailable action bar',
  assert.match(home,/wx:if="\{\{!dailyLoading && \(!draft \|\| !draft\.main_items\.length\)\}\}" class="c-empty"/);
  assert.match(home,/wx:if="\{\{writable && contextReady && draft && draft\.main_items\.length\}\}" class="c-footer c-home-footer"/);
 });
+test('release uses on-demand loading and referenced local images together fit the WeChat size guideline',()=>{
+ const app=JSON.parse(fs.readFileSync(path.join(root,'app.json')));
+ const project=JSON.parse(fs.readFileSync(path.join(root,'project.config.json')));
+ const assets=new Set();
+ for(const route of app.pages){
+  const markup=fs.readFileSync(path.join(root,route+'.wxml'),'utf8');
+  for(const [,file] of markup.matchAll(/src="\/(assets\/[^"]+)"/g))assets.add(file);
+ }
+ assert.ok(assets.size);
+ let mediaBytes=0;
+ for(const file of assets){
+  assert.ok(!project.packOptions.ignore.some(rule=>rule.value===file || file.startsWith(rule.value+'/')),file);
+  mediaBytes+=fs.statSync(path.join(root,file)).size;
+ }
+ assert.ok(mediaBytes<=200*1024,`Local images total ${mediaBytes} bytes`);
+ assert.equal(app.lazyCodeLoading,'requiredComponents');
+});

@@ -1,3 +1,4 @@
+const {forEachPhoto}=require('../../services/photo-queue');
 const {getRuntime}=require('../../services/runtime');
 const {definePage,navigate,confirmation,membership}=require('../../services/page');
 const v=require('../../services/outfit-view');
@@ -55,7 +56,7 @@ Page(definePage({
  data:{draft:null,review:null,writable:false,targetDate:'',members:[],unknownResult:false,completedPlan:null,completedView:null,latestView:null,reviewIdentity:null,reviewSnapshot:null,packingItems:[],reservationChanges:null,sharingSummary:[],sharingSources:[],sharingGarment:null,currentNotes:[],weatherAcknowledged:false,weatherUnknown:false,notSaved:false,sharingOpen:false,sharingDirty:false,sharingReady:false,sharingValidation:'',sharingId:'',sharingReason:'',periods:[],periodOptions:periodOptions.map(x=>x.label),latestPlan:null,plans:[],compareOpen:false,garmentReviewOpen:false,latestGarmentRows:[]},
  errorState:v.errorState,
  onLoad(o){this.data.targetDate=o.date || '';},
- onShow(){this._visible=true;const owner=this._owner;if(!v.bindPage(this))return;if(!owner || owner.user!==this._owner.user || owner.generation!==this._owner.generation || owner.family!==this._owner.family || owner.child!==this._owner.child){this._pendingSnapshot=null;this.setData({notSaved:false,reservationChanges:null,sharingGarment:null,sharingReady:false,sharingValidation:''});}return this.reload();},
+ onShow(){this._visible=true;this.setData({imageMessage:''});const owner=this._owner;if(!v.bindPage(this))return;if(!owner || owner.user!==this._owner.user || owner.generation!==this._owner.generation || owner.family!==this._owner.family || owner.child!==this._owner.child){this._pendingSnapshot=null;this.setData({notSaved:false,reservationChanges:null,sharingGarment:null,sharingReady:false,sharingValidation:''});}return this.reload();},
  reload(){return this.run(async valid=>{
   const rt=getRuntime(),info=await membership(this.familyId);if(!valid())return;
   rt.session.capability(this.familyId,info.role);this.setData({ready:!!info.role,writable:rt.session.canEdit(this.familyId),role:info.role,members:info.members.filter(m=>m.status==='active')});
@@ -65,7 +66,7 @@ Page(definePage({
    this._submittedDraftId=pending.payload.draft_id;this._pendingSnapshot=richOriginal(rt,this.familyId,pending.payload);
    this.setData({unknownResult:true,draft:snapshotView(this._pendingSnapshot),review:null});this.refreshDisplay();
    const payload=pending.payload;
-   const context=await rt.outfits.context(this.familyId,{child_id:payload.child_id,target_date:payload.target_date,scene:payload.scene,preference_mode:payload.preference_mode,designated_member_id:payload.designated_member_id,...v.location(),...(this._location||{})});
+   const context=await rt.outfits.context(this.familyId,{child_id:payload.child_id,target_date:payload.target_date,scene:payload.scene,preference_mode:payload.preference_mode,designated_member_id:payload.designated_member_id,...v.location(this.familyId,payload.child_id)});
    if(!valid())return;this._outfitContext=context;this.refreshDisplay();await this.displayImages('reviewSnapshot');return;
   }
   if(this.data.completedPlan){await this.currentNotes(this.data.completedPlan,valid);await this.displayImages('completedView');return;}
@@ -138,7 +139,7 @@ Page(definePage({
  resumeReview(){if(!v.writable(this))return;this.setData({notSaved:false,review:null});this._pendingSnapshot=null;return this.reload();},
  query(){if(!['admin','editor','viewer'].includes(getRuntime().session.capability(this.familyId).role))return;const family=this.familyId,date=this.data.targetDate,child=operationChild(this),current=v.ticket(this,{draft:false}),original=getRuntime().outfits.pending(family,date,child);if(original)this._submittedDraftId=original.payload.draft_id;return this.run(async valid=>{const applicable=()=>valid() && current(),result=await getRuntime().outfits.queryOperation(family,date,child);if(applicable()){await this.finish(result);if(result.plan && applicable())await this.currentNotes(result.plan,applicable);}}).then(()=>{if(current())this.refreshDisplay();});},
  async currentNotes(plan,valid){
-  const latest=await getRuntime().outfits.context(this.familyId,{child_id:plan.child_id,target_date:plan.target_date,scene:plan.scene,preference_mode:plan.preference_subject && plan.preference_subject.mode,designated_member_id:plan.preference_subject && plan.preference_subject.membership_id});
+  const latest=await getRuntime().outfits.context(this.familyId,{child_id:plan.child_id,target_date:plan.target_date,scene:plan.scene,preference_mode:plan.preference_subject && plan.preference_subject.mode,designated_member_id:plan.preference_subject && plan.preference_subject.membership_id,...v.location(this.familyId,plan.child_id)});
   if(!valid())return;const now=(latest.plans||[]).find(p=>p.id===plan.id);this._outfitContext=latest;
   this.setData({currentNotes:[...v.messages(now && now.current_warnings || []).map(caregiverCopy),...(now && now.version>plan.version?['家人后来又修改了这套。这里保留你当时选定的内容，当前已选安排如下。']:[])],latestView:now && now.version>plan.version?snapshotView(now):null});this.refreshDisplay();if(this.data.latestView)await this.displayImages('latestView');
  },
@@ -191,7 +192,7 @@ Page(definePage({
   if(!v.writable(this)||this.data.unknownResult||this.data.completedPlan)return;
   const rt=getRuntime(),current=v.ticket(this),draft=rt.outfitStore.get(),request=this._garmentRequest=(this._garmentRequest||0)+1;
   return this.run(async valid=>{
-   const context=await rt.outfits.context(this.familyId,{child_id:draft.child_id,target_date:draft.target_date,scene:draft.scene,preference_mode:draft.preference_mode,designated_member_id:draft.designated_member_id,...v.location(),...(this._location||{})});
+   const context=await rt.outfits.context(this.familyId,{child_id:draft.child_id,target_date:draft.target_date,scene:draft.scene,preference_mode:draft.preference_mode,designated_member_id:draft.designated_member_id,...v.location(this.familyId,draft.child_id)});
    if(!valid()||!current()||request!==this._garmentRequest)return;
    const latest=new Map((context.garments||[]).map(i=>[v.itemId(i),i]));
    const row=(item,usage)=>{const next=latest.get(v.itemId(item));return {id:usage+':'+v.itemId(item),usage,name:item.name || '衣物',previous:item,current:next || null,available:!!(next && next.eligible),message:next?next.eligibility_reason || (next.eligible?'可用于当前宝贝与日期':'当前不可用于这套'):'衣物已移除或不再属于这个家庭'};};
@@ -217,13 +218,13 @@ Page(definePage({
   const generation=rt.session.generation(),access=rt.session.capability(this.familyId).epoch,context=rt.context.capture(),load=this._load||0,fingerprint=snapshotKey(snapshot);
   const valid=()=>this._visible!==false && generation===rt.session.generation() && access===rt.session.capability(this.familyId).epoch && ['admin','editor','viewer'].includes(rt.session.capability(this.familyId).role) && rt.context.isCurrent(context) && load===(this._load||0) && this.data[field] && snapshotKey(this.data[field])===fingerprint;
   const assets=[...new Set([...snapshot.main_items,...snapshot.backup.items].map(i=>i.asset_id).filter(Boolean))];
-  for(const asset of assets)try{
-   const image=await rt.media.image(this.familyId,asset);if(!valid())return;
+  await forEachPhoto(assets,valid,async asset=>{try{
+   const image=await rt.media.image(this.familyId,asset,{thumbnail:true});if(!valid())return;
    const current=this.data[field],apply=list=>list.map(i=>i.asset_id===asset?{...i,image}:i),next={...current,main_items:apply(current.main_items),backup:{...current.backup,items:apply(current.backup.items)}};
    this.setData({[field]:next});if(field==='reviewSnapshot' || field==='completedView'){this.setData({packingItems:packing(next)});this.refreshDisplay();}
-  }catch(e){if(this.handleAccessError(e,generation))return;if(valid())this.setData({imageMessage:'部分原图暂时未加载，可点衣物重新查看。'});}
+  }catch(e){if(this.handleAccessError(e,generation))return;if(valid())this.setData({imageMessage:'部分照片未能加载，可点开查看原图。'});}});
  },
  preview(e){const id=String(e.currentTarget.dataset.id),field=e.currentTarget.dataset.view || (this.data.completedPlan?'completedView':'reviewSnapshot'),snapshot=this.data[field];const item=[...(snapshot && snapshot.main_items || []),...(snapshot && snapshot.backup && snapshot.backup.items || [])].find(i=>v.itemId(i)===id);if(item && item.asset_id)return this.run(()=>getRuntime().media.preview(this.familyId,item.asset_id));},
- back(){if(this.data.sharingOpen){this.cancelSharing();return;}if(this.data.garmentReviewOpen){this.cancelGarments();return;}if(this.data.compareOpen){this.closeCompare();return;}wx.navigateBack();},home(){wx.reLaunch({url:'/pages/home/home'});},wardrobe(){navigate('wardrobe');},my(){navigate('my');},noop(){},
+ back(){if(this.data.sharingOpen){this.cancelSharing();return;}if(this.data.garmentReviewOpen){this.cancelGarments();return;}if(this.data.compareOpen){this.closeCompare();return;}wx.navigateBack();},home(){wx.reLaunch({url:'/pages/home/home'});},wardrobe(){wx.reLaunch({url:'/pages/wardrobe/wardrobe'});},calendar(){wx.reLaunch({url:'/pages/calendar/calendar'});},my(){wx.reLaunch({url:'/pages/my/my'});},noop(){},
  onEditRevoked(){this._pendingSnapshot=null;this._sharingScope=null;this._garmentReviewCurrent=null;this._sharingRequest=(this._sharingRequest||0)+1;this._garmentRequest=(this._garmentRequest||0)+1;v.accessRevoked(this);this.setData({sharingSources:[],sharingGarment:null,sharingReady:false,sharingValidation:''});if(getRuntime().session.capability(this.familyId).role===null){this._submittedDraftId=null;this.setData({reviewIdentity:null,reviewSnapshot:null,completedView:null,latestView:null,latestPlan:null,packingItems:[],sharingSummary:[],reservationChanges:null,members:[],notSaved:false,periods:[],sharingReason:'',sharingId:''});}}
 }));

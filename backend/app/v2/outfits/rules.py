@@ -1,7 +1,8 @@
 """One rule set for suggestions, provider validation, editing and fallback."""
-from itertools import product
+from heapq import nsmallest
+from itertools import chain, product
 
-RULE_VERSION = 'd1'
+RULE_VERSION = 'd2'
 NEUTRALS = {'black', 'white', 'gray', 'beige', 'brown'}
 
 
@@ -107,38 +108,52 @@ def score(items, weather, comfort, styles):
 
 
 def options(garments, scene, age_months, weather, comfort, styles, locked_ids=(), excluded_ids=(),
-            occupied_ids=(), exclude_combination=()):
-    locked, excluded, occupied = set(map(str, locked_ids)), set(map(str, excluded_ids)), set(map(str, occupied_ids))
-    available = [i for i in garments if eligible(i, weather, comfort) and identity(i) not in excluded | occupied]
-    groups = {category: [i for i in available if i['category'] == category]
-              for category in ('top', 'bottom', 'dress', 'onesie', 'shoes', 'outerwear', 'accessory')}
-    bodies = [[top, bottom] for top, bottom in product(groups['top'], groups['bottom'])]
-    bodies += [[i] for i in groups['dress'] + groups['onesie'] if scene != 'sport' or i['category'] != 'dress']
+            occupied_ids=(), exclude_combination=(), *, compatible=None):
+    locked = set(map(str, locked_ids))
+    blocked = set(map(str, excluded_ids)) | set(map(str, occupied_ids))
+    previous = set(map(str, exclude_combination))
+    available = [i for i in garments if eligible(i, weather, comfort) and identity(i) not in blocked]
+    if not locked.issubset(identity(i) for i in available):
+        return []
+    # A fixed main slot rules out every other item in that slot. Accessories
+    # may have multiple fixed items and are never added automatically.
+    fixed = {i['category'] for i in available if identity(i) in locked}
+    groups = {category: [] for category in ('top', 'bottom', 'dress', 'onesie', 'shoes', 'outerwear', 'accessory')}
+    for item in available:
+        category = item['category']
+        if category in groups and (identity(item) in locked or category not in fixed and category != 'accessory'):
+            groups[category].append(item)
+    pairs = ([top, bottom] for top, bottom in product(groups['top'], groups['bottom']))
+    single = ([i] for i in groups['dress'] + groups['onesie'] if scene != 'sport' or i['category'] != 'dress')
     need = required(scene, age_months, weather, comfort)
-    result = []
     low, _ = effective_weather(weather, comfort)
-    locked_layers = [i for i in groups['outerwear'] if identity(i) in locked]
-    if need['outerwear'] or locked_layers:
-        layers = locked_layers or groups['outerwear']
+    if need['outerwear'] or 'outerwear' in fixed:
+        layers = groups['outerwear']
     elif low is not None and low < 22:
         layers = [None] + groups['outerwear']
     else:
         layers = [None]
-    shoes = groups['shoes'] if need['shoes'] else [None] + groups['shoes']
-    accessories = [i for i in groups['accessory'] if identity(i) in locked]
-    for body, layer, shoe in product(bodies, layers, shoes):
-        combo = body + ([layer] if layer else []) + ([shoe] if shoe else []) + accessories
-        identities = {identity(i) for i in combo}
-        if not locked <= identities or identities == set(map(str, exclude_combination)):
-            continue
-        if not validate(combo, scene, age_months, weather, comfort):
-            result.append(combo)
-    return sorted(result, key=lambda combo: (-score(combo, weather, comfort, styles),
-                   len(combo), tuple(int(identity(i)) for i in combo)))[:100]
+    shoes = groups['shoes'] if need['shoes'] or 'shoes' in fixed else [None] + groups['shoes']
+
+    def candidates():
+        for body in chain(pairs, single):
+            for layer, shoe in product(layers, shoes):
+                combo = body + ([layer] if layer else []) + ([shoe] if shoe else []) + groups['accessory']
+                if locked or previous:
+                    ids = {identity(i) for i in combo}
+                    if not locked <= ids or ids == previous:
+                        continue
+                if validate(combo, scene, age_months, weather, comfort):
+                    continue
+                if compatible is None or compatible(combo):
+                    yield combo
+
+    return nsmallest(100, candidates(), key=lambda combo: (-score(combo, weather, comfort, styles),
+                     len(combo), tuple(int(identity(i)) for i in combo)))
 
 
 def generate(garments, scene, age_months, weather, comfort, styles, locked_ids=(), excluded_ids=(),
-             occupied_ids=(), exclude_combination=()):
+             occupied_ids=(), exclude_combination=(), *, candidates=None):
     params = dict(scene=scene, age_months=age_months, weather=weather, comfort=comfort, styles=styles,
                   locked_ids=locked_ids, excluded_ids=excluded_ids, occupied_ids=occupied_ids,
                   exclude_combination=exclude_combination)
@@ -152,7 +167,8 @@ def generate(garments, scene, age_months, weather, comfort, styles, locked_ids=(
             return {'items': [], 'missing': [{'code': 'LOCKED_UNAVAILABLE', 'garment_id': gid,
                     'message': '固定单品已失效，请核对或明确解除固定'}], 'warnings': warnings,
                     'reason': '固定单品需要核对，原草稿保持'}
-    candidates = options(garments, **params)
+    if candidates is None:
+        candidates = options(garments, **params)
     if candidates:
         items = candidates[0]
         if any(i.get('thickness') == 'unknown' for i in items):
@@ -173,7 +189,15 @@ def generate(garments, scene, age_months, weather, comfort, styles, locked_ids=(
     problems = set()
     for problem in missing:
         if problem['code'] == 'MISSING_BODY':
-            problems.update(('top', 'bottom', 'dress', 'onesie'))
+            if group('top') and not group('bottom'):
+                problem['message'] = '已有上衣，还缺一件可穿的下装'
+                problems.add('bottom')
+            elif group('bottom') and not group('top'):
+                problem['message'] = '已有下装，还缺一件可穿的上衣'
+                problems.add('top')
+            else:
+                problem['message'] = '请先准备上衣和下装，或一件连体衣' + ('或连衣裙' if scene != 'sport' else '')
+                problems.update(('top', 'bottom', 'dress', 'onesie'))
         elif problem['code'] == 'MISSING_SHOES':
             problems.add('shoes')
         elif problem['code'] == 'MISSING_OUTERWEAR':

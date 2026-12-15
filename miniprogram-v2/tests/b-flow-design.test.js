@@ -2,6 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const fs=require('node:fs');
+const vm=require('node:vm');
 const {storage}=require('./helpers');
 
 function harness(name){
@@ -115,6 +116,34 @@ test('a same-photo manual candidate can inspect its full source before it exists
  rt.api.request=async url=>url.endsWith('/members')?[{user_id:'u',status:'active',role:'editor'}]:[{id:'a',nickname:'豆子'}];rt.intake.get=async()=>batch();let option;
  rt.media.image=async(f,id,opts)=>{assert.equal(id,'asset1');option=opts;return '/source.jpg';};
  await p.reload();assert.equal(p.data.garment.asset_id,'asset1');assert.equal(p.data.sourceLabel,'照片 1');assert.equal(p.data.image,'/source.jpg');assert.equal(option.draft,true);
+});
+function categoryPickerValue(p){
+ const markup=fs.readFileSync(path.resolve(__dirname,'../pages/garment-edit/garment-edit.wxml'),'utf8');
+ const picker=markup.match(/<picker\b[\s\S]*?data-field="category"[\s\S]*?>/)[0];
+ return vm.runInNewContext(picker.match(/\bvalue="{{([\s\S]*?)}}"/)[1],p.data);
+}
+test('an unselected manual category opens on a valid native row without selecting the form',async()=>{
+ const {p,requests}=harness('garment-edit');p.data.ready=true;p.data.writable=true;p.apply({owners:[{child_id:'a',fit:'fit'}]});
+ assert.equal(categoryPickerValue(p),0);assert.equal(p.data.categoryIndex,-1);assert.equal(p.data.form.category,'');
+ await p.save();assert.equal(requests.length,0);assert.equal(p.data.error,'请选择类别');assert.equal(p.data.form.category,'');
+});
+test('confirming the initial category without scrolling selects the visible first row without saving',()=>{
+ const {p,requests}=harness('garment-edit');p.apply({owners:[{child_id:'a',fit:'fit'}]});
+ assert.doesNotThrow(()=>p.option({currentTarget:{dataset:{field:'category'}},detail:{value:String(categoryPickerValue(p))}}));
+ assert.equal(p.data.categoryIndex,0);assert.equal(p.data.form.category,'top');assert.equal(requests.length,0);
+});
+test('malformed picker events cannot throw or overwrite the selected garment fields',()=>{
+ const {p}=harness('garment-edit');p.apply({category:'outerwear',pattern:'stripe',thickness:'thin',state:'washing',owners:[{child_id:'a',fit:'large'}]});const before=structuredClone(p.data);
+ const change=(field,value)=>({currentTarget:{dataset:{field}},detail:{value}});
+ const events=[undefined,{},change('missing',0),change('__proto__',0),change('constructor',0),change('category',-1),change('category',p.data.categoryOptions.length),change('category',0.5),change('category',NaN),change('category',Infinity),change('category',null),change('category',false),change('category',''),change('category',' '),change('category','abc'),change('category',[]),change('category',{})];
+ for(const event of events){assert.doesNotThrow(()=>p.option(event));assert.deepEqual(p.data,before);}
+});
+test('valid numeric and string picker indexes keep each garment option editable',()=>{
+ const {p}=harness('garment-edit');p.apply({category:'outerwear',pattern:'stripe',thickness:'thin',state:'washing',owners:[{child_id:'a',fit:'large'}]});
+ for(const [field,value,expected] of [['category','1','bottom'],['pattern',0,'unknown'],['thickness','2','medium'],['state',0,'ready'],['fit','3','unknown']]){
+  p.option({currentTarget:{dataset:{field}},detail:{value}});assert.equal(p.data.form[field],expected);assert.equal(p.data[field+'Index'],Number(value));
+ }
+ assert.equal(categoryPickerValue(p),1);
 });
 test('field source thumbnails ignore late responses and clear when draft access is revoked',async()=>{
  const {p,rt}=harness('garment-edit');p.data.garment={asset_id:'a'};p.data.image='';rt.media.image=async()=>'/late.jpg';await p.images(()=>false);assert.equal(p.data.image,'');

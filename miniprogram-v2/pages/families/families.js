@@ -16,7 +16,7 @@ Page(definePage({
         return {...f,roleLabel:roles[m && m.role] || '成员'};
       });
       session.write('_','families',families);
-      this.setData({families,ready:true,cached:false,hasCache:true});
+      this.setData({families,selectedId:session.read('_','family') || null,ready:true,cached:false,hasCache:true});
     });
   },
   open(e) { if (!this.data.ready || this.data.busy) return; selectFamily(e.currentTarget.dataset.id); wx.reLaunch({url:'/pages/home/home'}); },

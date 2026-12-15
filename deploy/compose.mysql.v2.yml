@@ -1,0 +1,71 @@
+{
+  "services": {
+    "mysql": {
+      "image": "mysql:8.4",
+      "environment": {
+        "MYSQL_DATABASE": "zhida_kids_v2_production",
+        "MYSQL_ROOT_PASSWORD_FILE": "/run/secrets/mysql-root-password"
+      },
+      "secrets": [
+        "mysql-root-password"
+      ],
+      "volumes": [
+        "mysql-v2-data:/var/lib/mysql"
+      ],
+      "init": true,
+      "restart": "unless-stopped",
+      "logging": {
+        "driver": "json-file",
+        "options": {
+          "max-size": "10m",
+          "max-file": "5"
+        }
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "mysqladmin",
+          "--no-defaults",
+          "--protocol=tcp",
+          "--host=127.0.0.1",
+          "--connect-timeout=5",
+          "ping",
+          "--silent"
+        ],
+        "interval": "30s",
+        "timeout": "10s",
+        "retries": 5,
+        "start_period": "120s"
+      }
+    },
+    "api": {
+      "depends_on": {
+        "mysql": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "worker": {
+      "depends_on": {
+        "mysql": {
+          "condition": "service_healthy"
+        }
+      }
+    },
+    "migrate": {
+      "depends_on": {
+        "mysql": {
+          "condition": "service_healthy"
+        }
+      }
+    }
+  },
+  "secrets": {
+    "mysql-root-password": {
+      "file": "${ZHIDA_MYSQL_ROOT_PASSWORD_FILE:?Set an absolute private MySQL root-password file path}"
+    }
+  },
+  "volumes": {
+    "mysql-v2-data": {}
+  }
+}

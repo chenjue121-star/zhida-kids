@@ -27,6 +27,8 @@ def load_metadata():
     from app.v2.recognition import models as recognition_models
     from app.v2.outfits import models as outfit_models
     from app.v2.release import models as release_models
+    from app.v2.privacy import models as privacy_models
+    from app.v2.operations import models as operations_models
     return Base.metadata
 
 
@@ -40,6 +42,7 @@ def session_factory(engine):
 
 def get_db(request: Request):
     with request.app.state.session_factory() as session:
+        session.info['v2_settings'] = request.app.state.settings
         try:
             yield session
             session.commit()

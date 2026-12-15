@@ -35,10 +35,11 @@ Page(definePage({
       const {api,session}=getRuntime();
       const info=await membership(this.familyId);
       if(!valid())return;session.capability(this.familyId,info.role);
-      const child=await api.request(this.path());
-      const settings=await api.request(this.path()+'/preference-settings');
-      const family=await api.request(this.path()+'/profiles/family');
-      const me=await api.request(this.path()+'/profiles/me');
+      const path=this.path();
+      const [child,settings,family,me]=await this.familyReads([
+        api.request(path),api.request(path+'/preference-settings'),
+        api.request(path+'/profiles/family'),api.request(path+'/profiles/me')
+      ]);
       if(!valid())return;
       const members=info.members.filter(m=>m.status==='active').map(m=>({...m,label:m.nickname || '家庭成员 '+m.id}));
       this.setData({role:info.role,child,childInitial:(child.nickname || '宝').slice(0,1),members,profiles:{family,me},ready:true});
@@ -46,11 +47,34 @@ Page(definePage({
     });
   },
   refreshVersions(){return this.run(async valid=>{
-    const rt=getRuntime(),info=await membership(this.familyId);if(!valid())return;rt.session.capability(this.familyId,info.role);this.setData({role:info.role,members:info.members.filter(m=>m.status==='active').map(m=>({...m,label:m.nickname || '家庭成员 '+m.id}))});
-    const [family,me,settings]=await Promise.all([rt.api.request(this.path()+'/profiles/family'),rt.api.request(this.path()+'/profiles/me'),rt.api.request(this.path()+'/preference-settings')]);if(!valid())return;
-    let changed=false;for(const [tab,next] of [['family',family],['me',me]]){const old=this.data.profiles[tab],draft=this._styleDrafts && this._styleDrafts[tab];if(draft && JSON.stringify(draft)!==JSON.stringify(old.styles) && old.version!==next.version){changed=true;this.setData({['profiles.'+tab]:{...next,version:old.version}});}else this.setData({['profiles.'+tab]:next});}
-    if(this._settingsDirty && settings.version!==this.data.form.version)changed=true;else if(!this._settingsDirty)this.applySettings(settings);
-    this.applyProfile(this.data.profileTab);if(changed)this.setData({conflict:true,error:'家人已更新偏好。未保存的填写已保留，请重新加载后核对。'});return this.loadMemberPreview();
+    const rt=getRuntime(),info=await membership(this.familyId);
+    if(!valid())return;
+    rt.session.capability(this.familyId,info.role);
+    const members=info.members.filter(m=>m.status==='active').map(m=>({...m,label:m.nickname || '家庭成员 '+m.id}));
+    this.setData({role:info.role,members});
+    const path=this.path();
+    const [family,me,settings]=await this.familyReads([
+      rt.api.request(path+'/profiles/family'),rt.api.request(path+'/profiles/me'),rt.api.request(path+'/preference-settings')
+    ]);
+    if(!valid())return;
+    let changed=false;
+    for(const [tab,next] of [['family',family],['me',me]]) {
+      const old=this.data.profiles[tab],draft=this._styleDrafts && this._styleDrafts[tab];
+      const dirty=draft && JSON.stringify(draft)!==JSON.stringify(old.styles);
+      if(dirty && old.version!==next.version)changed=true;
+      else {
+        if(!dirty && this._styleDrafts)delete this._styleDrafts[tab];
+        this.setData({['profiles.'+tab]:next});
+      }
+    }
+    if(this._settingsDirty && settings.version!==this.data.form.version)changed=true;
+    this.applyProfile(this.data.profileTab);
+    if(changed)this.setData({conflict:true,error:'家人已更新偏好。未保存的填写已保留，请重新加载后核对。'});
+    if(!this._settingsDirty)return this.applySettings(settings);
+    const index=members.findIndex(m=>m.id===this.data.form.designated_member_id);
+    this.setData({memberIndex:index});
+    if(this.data.form.mode==='designated_member' && index<0)this.setData({'form.designated_member_id':null});
+    return this.loadMemberPreview();
   });},
   applySettings(settings) {
     this.setData({form:settings,modeIndex:this.data.modeOptions.findIndex(o=>o.key===settings.mode),
@@ -58,7 +82,7 @@ Page(definePage({
       fitIndex:this.data.fitOptions.findIndex(o=>o.key===settings.fit_preference),
       neckIndex:this.data.neckOptions.findIndex(o=>o.key===settings.avoid_high_neck),
       memberIndex:Math.max(0,this.data.members.findIndex(m=>m.id===settings.designated_member_id))});
-    this.loadMemberPreview();
+    return this.loadMemberPreview();
   },
   applyProfile(tab) {
     const selected=this._styleDrafts && this._styleDrafts[tab] || this.data.profiles[tab].styles;
@@ -67,7 +91,7 @@ Page(definePage({
   tab(e) {
     if(this.data.busy || !this.data.profiles || !['family','me'].includes(e.currentTarget.dataset.tab))return;
     const tab=e.currentTarget.dataset.tab;
-    this._styleDrafts=this._styleDrafts || {};this._styleDrafts[this.data.profileTab]=[...this.data.selectedStyles];
+    this.setData({profileNote:''});
     this.applyProfile(tab);
   },
   option(e) {
@@ -117,17 +141,17 @@ Page(definePage({
   tagAction(e){if(!this.data.ready || !['admin','editor'].includes(this.data.role) || this.data.busy || this.data.conflict)return;const {style,action}=e.currentTarget.dataset;if(!['accept','dismiss'].includes(action) || action==='accept' && this.data.inferredTags.some(t=>t.style===style && !t.canAccept))return;const tab=this.data.profileTab,old=this.data.profiles[tab],draft=this._styleDrafts && this._styleDrafts[tab],dirty=draft && JSON.stringify(draft)!==JSON.stringify(old.styles);return this.run(async valid=>{const profile=await getRuntime().plans.tag(this.familyId,this.childId,tab,style,{expected_version:old.version,action});if(!valid())return;this.setData({['profiles.'+tab]:profile});if(!dirty && this._styleDrafts)delete this._styleDrafts[tab];this.applyProfile(tab);wx.showToast({title:action==='accept'?'已采纳为明确偏好':'推断已移除',icon:'none'});},true);},
   editInferred(e){if(!['admin','editor'].includes(this.data.role))return;const tag=this.data.inferredTags.find(t=>t.style===e.currentTarget.dataset.style);if(!tag)return;this.setData({evidenceTag:null,profileNote:'正在编辑'+tag.label+'。请调整明确风格并保存；推断仍可单独移除。'});if(wx.pageScrollTo)wx.pageScrollTo({scrollTop:0,duration:200});},
   saveProfile() {
-    if(!this.data.ready || this.data.conflict || !['admin','editor'].includes(this.data.role) || !getRuntime().session.canEdit(this.familyId) || !['family','me'].includes(this.data.profileTab))return;
+    if(!this.data.ready || this.data.loading || this.data.conflict || !['admin','editor'].includes(this.data.role) || !getRuntime().session.canEdit(this.familyId) || !['family','me'].includes(this.data.profileTab))return;
     return this.run(async valid=>{
       const tab=this.data.profileTab;
       const profile=await getRuntime().api.request(this.path()+'/profiles/'+tab,{method:'PUT',editScope:true,data:{
         styles:this.data.selectedStyles,expected_version:this.data.profiles[tab].version
       }});
-      if(valid()){if(this._styleDrafts)delete this._styleDrafts[tab];this.setData({['profiles.'+tab]:profile});this.applyProfile(tab);wx.showToast({title:'风格已保存',icon:'success'});}
+      if(valid()){if(this._styleDrafts)delete this._styleDrafts[tab];this.setData({['profiles.'+tab]:profile,profileNote:''});this.applyProfile(tab);wx.showToast({title:'风格已保存',icon:'success'});}
     },true);
   },
   saveSettings() {
-    if(!this.data.ready || this.data.conflict || !['admin','editor'].includes(this.data.role) || !getRuntime().session.canEdit(this.familyId))return;
+    if(!this.data.ready || this.data.loading || this.data.conflict || !['admin','editor'].includes(this.data.role) || !getRuntime().session.canEdit(this.familyId))return;
     return this.run(async valid=>{
       const settings=await getRuntime().api.request(this.path()+'/preference-settings',{method:'PUT',editScope:true,data:settingsPayload(this.data.form)});
       if(valid()){this._settingsDirty=false;this.applySettings(settings);wx.showToast({title:'设置已保存',icon:'success'});}

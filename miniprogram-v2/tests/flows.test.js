@@ -239,6 +239,8 @@ test('my page skips a child request for a family no longer accessible',async()=>
  const {p,runtime,requests,reply}=harness('my');runtime.session.write('_','family','10');
  p.data.ready=true;p.data.child={id:'private'};
  const pending=p.reload();assert.equal(p.data.ready,false);assert.equal(p.data.child,null);
+ assert.ok(requests[0].url.endsWith('/privacy/status'));
+ reply({accepted:true,guardian_accepted:true,consent_required:false});await tick();
  reply({user:{id:'1'},families:[{id:'20'}]});await tick();
  const oldRequest=requests.some(r=>r.url.includes('/families/10/children'));
  if(requests.length)reply([]);await pending;
@@ -376,4 +378,24 @@ test('failed latest refresh never replaces latest with the historical POST recor
  const save=p.saveMeasurement();h.reply({id:'historical'});await tick();assert.equal(h.requests.length,1);h.requests.shift().fail({});await save;
  assert.equal(p.data.latestMeasurement.id,'latest');assert.equal(p.data.measurementSaved,true);assert.equal(p.data.form.height_cm,'');
  await p.saveMeasurement();assert.equal(h.requests.length,0);
+});
+
+test('family editor sends an optional city as null when absent or cleared',async()=>{
+ const {p,requests,reply}=harness('family-detail');
+ const family={id:'10',name:'我的家庭',city:null,timezone:'Asia/Shanghai',version:1};
+ p.onLoad({id:'10'});
+ const loading=p.onShow();
+ reply(family);await tick();
+ reply([{id:'m1',role:'admin',user_id:'1',status:'active'}]);await loading;
+ p.toggleProfile();
+ p.input({currentTarget:{dataset:{field:'name'}},detail:{value:'新家庭'}});
+ for(const [value,city] of [['',null],[' 上海 ','上海'],['  ',null]]){
+  if(value)p.input({currentTarget:{dataset:{field:'city'}},detail:{value}});
+  const saving=p.save();
+  assert.equal(requests[0].method,'PUT');
+  assert.deepEqual(requests[0].data,{name:'新家庭',city,timezone:family.timezone,expected_version:family.version});
+  family.version++;
+  reply({...family,name:'新家庭',city});await saving;
+  assert.equal(p.data.form.city,city || '');
+ }
 });

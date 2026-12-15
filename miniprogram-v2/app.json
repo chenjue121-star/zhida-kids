@@ -21,7 +21,8 @@
     "pages/garment-owners/garment-owners",
     "pages/wardrobe-removed/wardrobe-removed",
     "pages/outfit-edit/outfit-edit",
-    "pages/outfit-review/outfit-review"
+    "pages/outfit-review/outfit-review",
+    "pages/privacy/privacy"
   ],
   "window": {
     "navigationBarTitleText": "智搭",
@@ -38,5 +39,6 @@
     "getLocation"
   ],
   "style": "v2",
+  "lazyCodeLoading": "requiredComponents",
   "sitemapLocation": "sitemap.json"
 }

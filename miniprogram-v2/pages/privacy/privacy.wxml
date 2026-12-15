@@ -1,0 +1,43 @@
+<view class="page privacy-page">
+  <view wx:if="{{loading}}" class="loading">正在读取政策和申请记录…</view>
+  <view wx:if="{{error && !errorArea}}" class="notice error">{{error}}<button class="link" bindtap="reload" disabled="{{busy || loading}}">重新读取</button></view>
+  <block wx:if="{{ready && policy}}">
+    <button wx:if="{{loggedIn && !consentRequired}}" class="link policy-button" bindtap="togglePolicy"><text>隐私政策与授权管理</text><text>{{policyOpen ? '收起' : '展开'}}</text></button>
+    <view wx:if="{{policyOpen}}" class="policy-content">
+      <view wx:if="{{!loggedIn || consentRequired}}" class="title">隐私政策</view>
+      <view class="meta">版本 {{policy.version}} · 运营者 {{policy.operator || '待配置'}}</view>
+      <view wx:if="{{!policy.ready}}" class="notice">运营主体或联系信息尚未配置完整，当前不能确认政策并保存儿童资料。</view>
+      <view wx:for="{{policy.sections}}" wx:key="title" class="policy-section"><view class="name">{{item.title}}</view><text class="policy-body">{{item.body}}</text></view>
+      <button class="link" bindtap="openPlatformPrivacy">查看微信平台隐私指引</button>
+      <view wx:if="{{!platformPrivacyAvailable}}" class="meta">当前微信版本未提供此能力。平台权限授权与下方监护人确认分别处理。</view>
+    </view>
+    <view wx:if="{{loggedIn && consentRequired}}" class="section">
+      <view class="section-title">确认儿童资料处理</view>
+      <view class="meta">只有主动同意当前政策并独立完成监护人确认后，才会保存或继续读取家庭资料。拒绝不会保存儿童资料，首次填写会保留。</view>
+      <checkbox-group bindchange="agreement"><label class="choice"><checkbox value="accepted" checked="{{accepted}}" disabled="{{busy}}" color="#267a42"/><text>我已阅读并同意本页隐私政策</text></label></checkbox-group>
+      <checkbox-group bindchange="guardianCheck"><label class="choice"><checkbox value="guardian" checked="{{guardian}}" disabled="{{busy}}" color="#267a42"/><text>我是孩子的监护人，或已获得监护人授权，确认按本政策处理儿童资料</text></label></checkbox-group>
+      <view wx:if="{{error && errorArea === 'consent'}}" class="notice error">{{error}}</view>
+      <view class="actions"><button class="primary" bindtap="accept" loading="{{busy}}" disabled="{{busy || !policy.ready || !accepted || !guardian}}">同意并继续</button><button bindtap="refuse" disabled="{{busy}}">暂不同意</button></view>
+    </view>
+    <view wx:elif="{{policyOpen && loggedIn && status.accepted}}" class="section"><view class="section-title">同意管理</view><view class="meta">已确认当前政策 {{status.version}}。撤回后暂停家庭服务；云端删除请另行申请。</view><button class="danger" bindtap="revoke" disabled="{{busy}}">撤回同意并退出登录</button></view>
+    <view wx:if="{{!loggedIn}}" class="section"><view class="meta">登录后可确认资料处理、提交删除申请或查看处理记录。</view><button class="primary" bindtap="login">微信登录</button></view>
+    <view class="section"><view class="section-title">帮助与反馈</view><view wx:if="{{policy.contact_email}}" class="meta">联系邮箱 {{policy.contact_email}}</view><view wx:else class="meta">联系邮箱待配置，登录后可在下方登记问题。</view><button wx:if="{{policy.contact_email}}" class="link" bindtap="copyEmail">复制联系邮箱</button></view>
+    <view wx:if="{{loggedIn}}" class="section">
+      <view class="section-title">反馈与资料申请</view>
+      <view class="request-types">
+        <button class="{{requestKind === 'feedback' ? 'selected' : ''}}" data-kind="feedback" bindtap="requestKind" disabled="{{busy || requestFrozen}}">帮助反馈</button>
+        <button wx:if="{{role === 'admin' && child}}" class="{{requestKind === 'child_deletion' ? 'selected' : ''}}" data-kind="child_deletion" bindtap="requestKind" disabled="{{busy || requestFrozen}}">删除孩子资料</button>
+        <button class="{{requestKind === 'account_deletion' ? 'selected' : ''}}" data-kind="account_deletion" bindtap="requestKind" disabled="{{busy || requestFrozen}}">注销账号</button>
+      </view>
+      <view wx:if="{{requestKind !== 'feedback'}}" class="request-target">{{requestKind === 'account_deletion' ? '当前账号注销申请' : requestKind === 'child_deletion' ? (child ? '为 ' + child.nickname + ' 申请删除资料' : '儿童资料删除申请（仅管理员）') : '帮助与反馈'}}</view>
+      <view wx:if="{{requestKind !== 'feedback'}}" class="notice">申请将进入待处理队列。运营者核验后处理，并说明家庭共享资料、历史记录及必要留存的范围；当前资料不会因提交申请立即删除。</view>
+      <label class="field"><text class="field-label">{{requestKind === 'feedback' ? '问题或意见' : '补充说明（选填）'}}</text><textarea value="{{reason}}" bindinput="reasonInput" maxlength="2000" placeholder="请勿填写密码或其他家人的敏感信息" placeholder-class="input-placeholder" disabled="{{busy || requestFrozen}}"/></label>
+      <view wx:if="{{requestFrozen}}" class="notice">原申请的提交结果待确认，重试会使用同一申请标识和内容。</view>
+      <view wx:if="{{error && errorArea === 'request'}}" class="notice error">{{error}}</view>
+      <button class="request-submit {{requestKind === 'feedback' ? 'primary' : 'danger'}}" bindtap="submitRequest" loading="{{busy}}" disabled="{{busy || (requestKind === 'child_deletion' && role !== 'admin')}}">{{requestFrozen ? '重试原申请' : requestKind === 'feedback' ? '提交反馈' : requestKind === 'child_deletion' ? '提交孩子资料删除申请' : '提交账号注销申请'}}</button>
+      <view wx:if="{{requestMessage}}" class="notice">{{requestMessage}}</view>
+    </view>
+    <view wx:if="{{loggedIn}}" class="section"><view class="section-title">我的申请记录</view><view wx:if="{{historyError}}" class="notice error">{{historyError}}<button bindtap="reload" disabled="{{busy || loading}}">重新读取</button></view><view wx:elif="{{!requests.length}}" class="empty">暂无申请记录</view><view wx:for="{{requests}}" wx:key="id" class="item"><view class="row"><text>{{item.kindLabel}}</text><text class="badge">{{item.statusLabel}}</text></view><view class="meta">{{item.createdLabel}}</view><view wx:if="{{item.message}}" class="meta">{{item.message}}</view><view wx:if="{{item.resolution}}" class="meta">处理说明：{{item.resolution}}</view></view></view>
+  </block>
+  <button class="link" bindtap="back" disabled="{{busy}}">返回</button>
+</view>

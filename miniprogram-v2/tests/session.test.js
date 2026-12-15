@@ -81,7 +81,7 @@ test('successful request preserves plain arrays and sends persistent mutation he
   const {wx,session,context}=setup(); let sent;
   wx.request=o=>{sent=o; o.success({statusCode:201,data:[{id:'9007199254740999'}]});};
   const result=await createApi(wx,session,context).request('/families',{method:'POST',data:{name:'A'},idempotencyKey:'key'});
-  assert.equal(sent.url,'http://127.0.0.1:8001/v2/families');
+  assert.equal(sent.url,'https://api.zhidakids.cn/v2/families');
   assert.equal(sent.header['Idempotency-Key'],'key');
   assert.equal(result[0].id,'9007199254740999');
 });

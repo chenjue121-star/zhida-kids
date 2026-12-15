@@ -16,19 +16,29 @@ Page(definePage({
   reload() {
     return this.run(async valid=>{
       const {api,session}=getRuntime(); const path='/families/'+encodeURIComponent(this.familyId);
-      const family=await api.request(path);const info=await membership(this.familyId);
+      const family=await api.request(path);
+      if(!valid())return;
+      const info=await membership(this.familyId);
+      if(!valid())return;
+      session.capability(this.familyId,info.role);
       const children=await api.request(path+'/children');
       if(!valid())return;
       let id=session.read(this.familyId,'child');
       if(!children.some(c=>c.id===id))id=children.length?children[0].id:null;
-      const list=children.map(c=>({...c,initial:c.nickname.slice(0,1),ageLabel:ageLabel(c),heightLabel:c.latest_measurement && c.latest_measurement.height_cm!=null ? c.latest_measurement.height_cm+' cm':'未知',
+      const list=children.map(c=>({...c,initial:Array.from(c.nickname || '宝')[0],ageLabel:ageLabel(c),heightLabel:c.latest_measurement && c.latest_measurement.height_cm!=null ? c.latest_measurement.height_cm+' cm':'未知',
         weightLabel:c.latest_measurement && c.latest_measurement.weight_kg!=null ? c.latest_measurement.weight_kg+' kg':'未知'}));
       session.write(this.familyId,'children',list);
       this.setData({family,children:list,currentChildId:id,role:info.role,ready:true,cached:false,loading:false});
       selectChild(id);
     });
   },
-  choose(e) { if(!this.data.ready)return;selectChild(e.currentTarget.dataset.id);this.setData({currentChildId:e.currentTarget.dataset.id}); },
+  choose(e) {
+    const id=e.currentTarget.dataset.id;
+    if(!this.data.ready || this.data.currentChildId===id || !this.data.children.some(c=>c.id===id))return;
+    selectChild(id);
+    this.setData({currentChildId:id});
+    wx.showToast({title:'已切换宝贝',icon:'success'});
+  },
   add() { if(this.data.ready && ['admin','editor'].includes(this.data.role))navigate('child-edit'); },
   edit(e) { if(!this.data.ready)return;selectChild(e.currentTarget.dataset.id);navigate('child-edit','?id='+encodeURIComponent(e.currentTarget.dataset.id)); },
   preferences(e) { if(!this.data.ready)return;selectChild(e.currentTarget.dataset.id);navigate('preferences','?id='+encodeURIComponent(e.currentTarget.dataset.id)); },

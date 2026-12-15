@@ -1,0 +1,53 @@
+# Install within nginx http{} after replacing domain/certificate paths.
+# API is bound to loopback; never expose private-media as a static directory.
+limit_req_zone $binary_remote_addr zone=zhida_api:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=zhida_login:10m rate=10r/m;
+# Exclude URI/query, IP, headers and bodies from access logs.
+log_format zhida_safe '$time_iso8601 method=$request_method status=$status duration=$request_time';
+
+server {
+    listen 80;
+    server_name api.zhidakids.cn;
+    access_log /var/log/nginx/zhida-access.log zhida_safe;
+    error_log /var/log/nginx/zhida-error.log warn;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/zhida-acme;
+        default_type text/plain;
+        try_files $uri =404;
+        access_log off;
+    }
+    location / { return 301 https://api.zhidakids.cn$request_uri; }
+}
+server {
+    listen 443 ssl;
+    server_name api.zhidakids.cn;
+    ssl_certificate /etc/letsencrypt/live/api.zhidakids.cn/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/api.zhidakids.cn/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    server_tokens off;
+    client_max_body_size 12m;
+    access_log /var/log/nginx/zhida-access.log zhida_safe;
+    # nginx error logs can contain URIs; restricted files, short retention, no debug level.
+    error_log /var/log/nginx/zhida-error.log warn;
+    add_header Strict-Transport-Security 'max-age=31536000' always;
+    limit_req_status 429;
+    error_page 429 = @limited;
+    location @limited {
+        default_type application/json;
+        return 429 '{"error":{"code":"RATE_LIMITED","message":"请求过于频繁，请稍后重试"}}';
+    }
+    location = /v2/auth/wechat-login {
+        limit_req zone=zhida_login burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8001;
+        proxy_set_header Host $host;
+        proxy_read_timeout 30s;
+    }
+    location ^~ /v2/ {
+        limit_req zone=zhida_api burst=60 nodelay;
+        proxy_pass http://127.0.0.1:8001;
+        proxy_set_header Host $host;
+        proxy_read_timeout 60s;
+    }
+    # /health, /ready and /ops/ready are local monitoring endpoints only.
+    location / { return 404; }
+}

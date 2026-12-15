@@ -1,6 +1,6 @@
 {
   "miniprogramRoot": "./",
-  "appid": "wx33ab8a66217dc933",
+  "appid": "wxcd4f2f4bde842d23",
   "projectname": "zhida-phase-a",
   "compileType": "miniprogram",
   "setting": {
@@ -8,6 +8,7 @@
     "enhance": true,
     "postcss": true,
     "minified": true,
+    "minifyWXSS": true,
     "urlCheck": true,
     "minifyWXML": true
   },
@@ -16,6 +17,14 @@
       {
         "type": "folder",
         "value": "tests"
+      },
+      {
+        "type": "file",
+        "value": "assets/child-avatar.png"
+      },
+      {
+        "type": "file",
+        "value": "PRODUCT.md"
       }
     ]
   }

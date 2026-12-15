@@ -16,13 +16,15 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
 from app.v2.core.config import V2Settings
+from app.v2.core.schema import SCHEMA_REVISION
 from app.v2.main import create_app
+from app.v2.media.storage import is_upload_temporary
 from app.v2.outfits.models import OutfitPlan
 from app.v2.release.legacy import import_legacy
 from app.v2.release.models import LegacySourceRecord
 
 ROOT = Path(__file__).resolve().parents[3]
-HEAD = '0005_personalization_calendar'
+HEAD = SCHEMA_REVISION
 
 
 def _fresh_directory(path):
@@ -111,7 +113,7 @@ def database_fingerprint(database_path):
 def backup_bundle(database_path, media_dir, bundle_dir):
     database_path, media_dir = Path(database_path).absolute(), Path(media_dir).absolute()
     _regular_file(database_path)
-    media = _files(media_dir)
+    media = {key: path for key, path in _files(media_dir).items() if not is_upload_temporary(key)}
     fingerprint = database_fingerprint(database_path)
     bundle = _fresh_directory(bundle_dir)
     if bundle.is_relative_to(media_dir):
@@ -163,6 +165,14 @@ def _verify_bundle(bundle_dir):
     return bundle, manifest
 
 
+def legacy_upload_warning(manifest):
+    # Preserve every verified byte at staging. A legacy database may still
+    # reference these names, so cleanup needs the isolated restored database.
+    if any(is_upload_temporary(key.removeprefix('media/')) for key in manifest['files']):
+        return {'requires_media_gc': True}
+    return {}
+
+
 def restore_bundle(bundle_dir, output_dir):
     bundle, manifest = _verify_bundle(bundle_dir)
     if Path(output_dir).absolute().resolve().is_relative_to(bundle.resolve()):
@@ -172,7 +182,8 @@ def restore_bundle(bundle_dir, output_dir):
     for relative in manifest['files']:
         _copy_private(bundle / relative, restored / relative)
     verify_restored(bundle, restored)
-    return {'database_path': str(restored / 'database.sqlite'), 'media_dir': str(restored / 'media')}
+    return {'database_path': str(restored / 'database.sqlite'), 'media_dir': str(restored / 'media'),
+            **legacy_upload_warning(manifest)}
 
 
 def verify_restored(bundle_dir, restored_dir):

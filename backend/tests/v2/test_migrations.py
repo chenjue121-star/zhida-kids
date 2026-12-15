@@ -6,6 +6,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
+from app.v2.core.schema import SCHEMA_REVISION
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,7 +33,7 @@ def test_migration_round_trip(tmp_path):
     assert {'inferred_tags', 'suppression_cutoffs', 'learning_version'} <= {c['name'] for c in inspect(engine).get_columns('preference_profiles')}
     assert 'status' in {c['name'] for c in inspect(engine).get_columns('outfit_plans')}
     with engine.connect() as connection:
-        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0005_personalization_calendar"
+        assert connection.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == SCHEMA_REVISION
     command.downgrade(config, "base")
     assert set(inspect(engine).get_table_names()) <= {"alembic_version"}
     command.upgrade(config, "head")

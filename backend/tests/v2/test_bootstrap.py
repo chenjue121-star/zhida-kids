@@ -41,7 +41,8 @@ def forbidden(*args, **kwargs):
 sqlalchemy.create_engine = forbidden
 from app.v2.main import create_app
 from app.v2.core.database import load_metadata
-assert len(load_metadata().tables) == 25
+assert {'users', 'privacy_consents', 'privacy_requests', 'privacy_request_events',
+        'family_recognition_usage', 'worker_heartbeats', 'media_asset_sizes'} <= set(load_metadata().tables)
 assert not any(name in sys.modules for name in ['app.main', 'app.database', 'app.models', 'app.config'])
 '''
     result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True)

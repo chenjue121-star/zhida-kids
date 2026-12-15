@@ -366,7 +366,8 @@ def test_release_rollback_rehearsal_has_ready_head_and_never_converts_diary(tmp_
     assert result['status'] == 'passed'
     assert result['engine'] == 'sqlite'
     assert result['source_kind'] == 'synthetic'
-    assert result['head'] == '0005_personalization_calendar'
+    from app.v2.core.schema import SCHEMA_REVISION
+    assert result['head'] == SCHEMA_REVISION
     assert result['ready_before_release'] == result['ready_after_restore'] == 200
     assert result['reimport_reused'] == 31
     assert result['legacy_diaries_converted'] == 0

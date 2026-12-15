@@ -94,6 +94,12 @@ function createOutfitStore(session,context){
    return read();
   },
   get:read,patch,invalidate,
+  startAfterCancellation(){
+   const previous=requireDraft(false);
+   if(previous.status!=='completed')return previous;
+   invalidate();
+   return write(createDraft(previous.child_id,previous.target_date,previous,previous.scene));
+  },
   completeSelection(plan,draftId,familyId){
    const family=familyId || active && active.family || session.read('_','family');
    if(!family || !draftId || !session.user() || !['admin','editor','viewer'].includes(session.capability(family).role))return 0;
@@ -154,7 +160,12 @@ function createOutfitStore(session,context){
    if(staged.usage==='backup')return patch({backup:{...draft.backup,items:draft.backup.items.map(i=>itemId(i)===staged.replace_id?{...copy(staged.item),...(i.replaces_garment_id?{replaces_garment_id:i.replaces_garment_id}:{})}:i)}});
    if(draft.locked_ids.includes(staged.replace_id))throw new Error('请先明确解除固定');return write(manualMainChange(draft,{main_items:draft.main_items.map(i=>itemId(i)===staged.replace_id?copy(staged.item):i),locked_ids:draft.locked_ids.filter(id=>id!==staged.replace_id)}));
   },
-  stageBackup(backup){const draft=requireDraft();invalidate();return write({...draft,backup_staging:{...copy(backup),revision:draft.revision}});},
+  stageBackup(backup){
+   const draft=requireDraft();
+   const items=(backup.items||[]).map(({image,imageError,...item})=>item);
+   invalidate();
+   return write({...draft,backup_staging:{mode:backup.mode,items:copy(items),revision:draft.revision}});
+  },
   cancelBackup(){const draft=requireDraft();return write({...draft,backup_staging:null});},
   confirmBackup(){const draft=requireDraft(),staged=draft.backup_staging;if(!staged || staged.revision!==draft.revision)throw new Error('备用暂存已变化，请重新核对');return patch({backup:{mode:staged.mode,items:copy(staged.items || [])},backup_needs_review:false});},
   fixed(id,enabled=true){return write(setFixed(requireDraft(),id,enabled));},

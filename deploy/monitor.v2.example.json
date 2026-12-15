@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "transport": "disabled",
+  "state_directory": "/var/lib/zhida-v2-monitor",
+  "api_container": "",
+  "worker_container": "",
+  "image_id": "",
+  "compose_working_dir": "/opt/zhida/releases/server-2026-10-07-private-input/deploy",
+  "disk_paths": ["/", "/var/lib/docker"],
+  "unconfigured_checks": {
+    "backup_last_success": "not_configured",
+    "backup_target_verify": "not_configured",
+    "independent_deletion_register": "not_configured"
+  }
+}

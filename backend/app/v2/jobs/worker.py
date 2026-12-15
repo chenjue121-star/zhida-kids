@@ -2,7 +2,9 @@
 from dataclasses import dataclass
 from datetime import timedelta
 from uuid import uuid4
-from sqlalchemy import select, or_, and_
+import json
+import logging
+from sqlalchemy import select, or_, and_, delete
 from app.v2.core.clock import utcnow
 from app.v2.core.errors import DomainError
 from app.v2.families.access import family_access
@@ -12,6 +14,8 @@ from app.v2.recognition.models import IntakeBatch, IntakeItem, RecognitionAttemp
 from app.v2.recognition.normalize import normalize_result
 from app.v2.recognition.operations import digest
 from app.v2.integrations.recognition import RecognitionFailure, UnconfiguredProvider
+
+logger = logging.getLogger('zhida.worker')
 
 
 @dataclass(frozen=True)
@@ -37,22 +41,42 @@ def provider_from_settings(settings):
 
 
 class RecognitionWorker:
-    def __init__(self, session_factory, storage, provider, clock=utcnow, lease_seconds=120, max_tries=3):
+    def __init__(self, session_factory, storage, provider, clock=utcnow, lease_seconds=120, max_tries=3,
+                 settings=None, worker_id=None):
         self.sessions, self.storage, self.provider = session_factory, storage, provider
         self.clock, self.lease_seconds, self.max_tries = clock, lease_seconds, max_tries
+        self.settings, self.worker_id = settings, worker_id or uuid4().hex
+        self.started_at = self.clock().replace(microsecond=0)
+
+    def heartbeat(self, state='idle'):
+        from app.v2.operations.models import WorkerHeartbeat
+        # A DATETIME(0) rounded up by MySQL looks like a future heartbeat
+        # and makes /ops/ready reject a worker that just checked in.
+        now = self.clock().replace(microsecond=0)
+        with self.sessions() as db:
+            beat = db.get(WorkerHeartbeat, self.worker_id)
+            if beat is None:
+                beat = WorkerHeartbeat(worker_id=self.worker_id, started_at=self.started_at)
+                db.add(beat)
+            beat.state, beat.heartbeat_at = state, now
+            db.execute(delete(WorkerHeartbeat).where(WorkerHeartbeat.heartbeat_at < now - timedelta(days=7)))
+            db.commit()
 
     def _locked(self, db, attempt_id):
-        # Discover identity without locking, then follow the common family-first order.
+        # Discover identity, then follow the actor -> family -> consent lock order.
         row = db.execute(select(RecognitionAttempt.item_id, IntakeItem.batch_id, IntakeBatch.family_id,
             IntakeBatch.created_by).join(IntakeItem, IntakeItem.id == RecognitionAttempt.item_id)
             .join(IntakeBatch, IntakeBatch.id == IntakeItem.batch_id).where(RecognitionAttempt.id == attempt_id)).first()
         if row is None:
             return None
         item_id, batch_id, family_id, creator_id = row
-        user = db.get(User, creator_id)
-        permission = True
+        user = db.scalar(select(User).where(User.id == creator_id).with_for_update()
+                         .execution_options(populate_existing=True))
+        permission = user.closed_at is None
         try:
             family_access(db, family_id, user, ('admin', 'editor'), lock=True)
+            from app.v2.operations.authorization import require_current_consent
+            require_current_consent(db, user, self.settings, guardian=True)
         except DomainError:
             permission = False
         batch = db.scalar(select(IntakeBatch).where(IntakeBatch.id == batch_id).with_for_update()
@@ -61,7 +85,9 @@ class RecognitionWorker:
                          .execution_options(populate_existing=True))
         attempt = db.scalar(select(RecognitionAttempt).where(RecognitionAttempt.id == attempt_id).with_for_update()
                             .execution_options(populate_existing=True))
-        return batch, item, attempt, permission
+        # A new grant must never authorize a request from an earlier grant,
+        # even if both transactions have the same timestamp.
+        return batch, item, attempt, permission and attempt.consent_generation == user.consent_generation
 
     def _terminal(self, item, attempt, status, code, message):
         attempt.status = status
@@ -99,7 +125,7 @@ class RecognitionWorker:
                     db.commit()
                     continue
                 asset = db.get(MediaAsset, item.asset_id)
-                if asset is None:
+                if asset is None or asset.family_id != batch.family_id:
                     self._terminal(item, attempt, 'failed', 'IMAGE_UNAVAILABLE', '原图暂不可用，请继续手填')
                     db.commit()
                     continue
@@ -122,7 +148,7 @@ class RecognitionWorker:
             locked = self._locked(db, claim.attempt_id)
             if locked is None:
                 return False
-            _, item, attempt, permission = locked
+            batch, item, attempt, permission = locked
             if not self._live(item, attempt, claim):
                 return False
             if attempt.lease_until <= self.clock():
@@ -131,6 +157,19 @@ class RecognitionWorker:
                 self._terminal(item, attempt, 'failed', 'PERMISSION_REVOKED' if not permission else 'CANDIDATE_DISCARDED',
                                '录入权限已失效' if not permission else '照片已明确放弃')
             else:
+                asset = db.get(MediaAsset, item.asset_id) if item.asset_id else None
+                if asset is None or asset.family_id != claim.family_id or asset.object_key != claim.object_key:
+                    self._terminal(item, attempt, 'failed', 'IMAGE_UNAVAILABLE', '原图暂不可用，请继续手填')
+                    db.commit()
+                    return False
+                from app.v2.operations.limits import reserve_provider_call
+                try:
+                    reserve_provider_call(db, batch.family_id, attempt, self.clock(), self.settings)
+                except DomainError as quota:
+                    self._terminal(item, attempt, 'failed', quota.code, quota.message)
+                    db.commit()
+                    return False
+                db.commit()
                 return True
             db.commit()
             return False
@@ -144,6 +183,10 @@ class RecognitionWorker:
             self.publish(claim, error=RecognitionFailure('IMAGE_UNAVAILABLE', '原图暂不可用，请继续手填'))
             return
         try:
+            # Storage can be slow. Recheck after its read so a revocation or
+            # discard during that interval cannot trigger a provider request.
+            if not self._authorized(claim):
+                return
             # No SQL session or family lock is held during this provider request.
             result = self.provider.recognize(image, claim.content_type)
             self.publish(claim, result)
@@ -169,6 +212,11 @@ class RecognitionWorker:
             if not permission or item.discarded:
                 self._terminal(item, attempt, 'failed', 'PERMISSION_REVOKED' if not permission else 'CANDIDATE_DISCARDED',
                                '录入权限已失效' if not permission else '照片已明确放弃')
+                db.commit()
+                return False
+            asset = db.get(MediaAsset, item.asset_id) if item.asset_id else None
+            if asset is None or asset.family_id != claim.family_id or asset.object_key != claim.object_key:
+                self._terminal(item, attempt, 'failed', 'IMAGE_UNAVAILABLE', '原图暂不可用，请继续手填')
                 db.commit()
                 return False
             if error is None:
@@ -209,10 +257,20 @@ class RecognitionWorker:
             return True
 
     def run_once(self):
+        self.heartbeat()
         claim = self.claim()
         if claim is None:
             return False
-        self.process(claim)
+        self.heartbeat('running')
+        logger.info(json.dumps({'event': 'recognition_claimed', 'state': 'running'}))
+        try:
+            self.process(claim)
+        except Exception:
+            self.heartbeat('error')
+            logger.error(json.dumps({'event': 'recognition_processing_failed', 'state': 'error'}))
+            raise
+        self.heartbeat()
+        logger.info(json.dumps({'event': 'recognition_processed', 'state': 'idle'}))
         return True
 
 
@@ -225,22 +283,38 @@ def main():
     parser = argparse.ArgumentParser(description='Private, durable v2 recognition worker')
     parser.add_argument('--once', action='store_true')
     args = parser.parse_args()
-    settings = V2Settings()
-    load_metadata()
-    engine = build_engine(settings.database_url)
-    worker = RecognitionWorker(session_factory(engine), FileStorage(settings.private_storage_dir),
-        provider_from_settings(settings), lease_seconds=settings.recognition_lease_seconds,
-        max_tries=settings.recognition_max_attempts)
+    logging.basicConfig(level=logging.INFO, format='%(message)s')
+    engine, worker, code = None, None, 0
     try:
+        settings = V2Settings()
+        load_metadata()
+        engine = build_engine(settings.database_url)
+        worker = RecognitionWorker(session_factory(engine), FileStorage(settings.private_storage_dir),
+            provider_from_settings(settings), lease_seconds=settings.recognition_lease_seconds,
+            max_tries=settings.recognition_max_attempts, settings=settings)
         while True:
             worked = worker.run_once()
             if args.once:
                 break
             if not worked:
                 time.sleep(1)
+    except Exception:
+        # SQL/provider exception diagnostics may contain private request data.
+        logger.error(json.dumps({'event': 'worker_failed', 'state': 'error'}))
+        code = 1
     finally:
-        engine.dispose()
+        try:
+            heartbeat = getattr(worker, 'heartbeat', None)
+            if heartbeat is not None:
+                heartbeat('stopped')
+        except Exception:
+            logger.error(json.dumps({'event': 'worker_shutdown_failed', 'state': 'error'}))
+            code = 1
+        finally:
+            if engine is not None:
+                engine.dispose()
+    return code
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

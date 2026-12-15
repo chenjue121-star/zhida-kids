@@ -3,6 +3,7 @@ from sqlalchemy import select, func
 from app.v2.core.clock import utcnow
 from app.v2.core.errors import DomainError, fail
 from app.v2.families.access import check_version
+from app.v2.identity.models import User
 from app.v2.families.service import receipt
 from app.v2.children.service import get_child
 from app.v2.recognition.models import IntakeBatch, IntakeItem, Candidate, RecognitionAttempt
@@ -188,7 +189,7 @@ def update_candidate(db, batch, candidate, body):
     return candidate_json(db, candidate, batch)
 
 
-def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
+def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None, settings=None):
     require_item(item)
     if not item.asset_id:
         fail(422, 'IMAGE_REQUIRED', '请先上传照片，或直接手填')
@@ -196,9 +197,22 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
         fail(409, 'RECOGNITION_UNCERTAIN', '上次识别结果尚未确定，请手填，不能重复调用')
     if item.status in ('queued', 'running'):
         return item_json(db, item, batch)
+    from app.v2.operations.limits import configured, reserve_recognition
+    settings = configured(db, settings)
+    if getattr(settings, 'recognition_provider', None) == 'disabled':
+        if retry:
+            fail(503, 'RECOGNITION_UNCONFIGURED', '衣物识别尚未配置，可以继续手动填写')
+        # The uploaded asset is ready for manual entry even without a worker.
+        item.status, item.error = 'manual', None
+        item.version += 1
+        batch.version += 1
+        db.flush()
+        return item_json(db, item, batch)
     attempts = db.scalar(select(func.count()).select_from(RecognitionAttempt).where(RecognitionAttempt.item_id == item.id))
     if attempts >= max_attempts:
         fail(409, 'RETRY_LIMIT', '识别次数已达上限，请继续手填')
+    now = now or utcnow()
+    reserved_date = reserve_recognition(db, batch.family_id, now, settings)
     # The caller rechecks current editor permission under the family lock.
     # A historical revoked error cannot prevent an explicitly restored editor
     # from resuming their own draft after that capability check.
@@ -206,8 +220,13 @@ def enqueue(db, batch, item, *, retry=False, max_attempts=3, now=None):
     item.status, item.error = 'queued', None
     item.version += 1
     batch.version += 1
-    db.add(RecognitionAttempt(item_id=item.id, generation=item.generation,
-        request_id=uuid4().hex, available_at=now or utcnow()))
+    attempt = RecognitionAttempt(item_id=item.id, generation=item.generation,
+        consent_generation=db.get(User, batch.created_by).consent_generation,
+        request_id=uuid4().hex, available_at=now)
+    db.add(attempt)
+    db.flush()
+    from app.v2.operations.models import RecognitionReservation
+    db.add(RecognitionReservation(attempt_id=attempt.id, reserved_date=reserved_date, charged_try=1))
     db.flush()
     return item_json(db, item, batch)
 
